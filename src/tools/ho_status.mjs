@@ -292,6 +292,13 @@ function diagText(env, exec) {
       .map((k) => k + '=' + (a[k] ? '可用' : '—')).join('  ');
     out.push('会话作用域 ' + (a.ctx ? show : '无法获取 exec.agent.ctx'));
   }
+  if (typeof env.compactionSource === 'function') {
+    const s = env.compactionSource(exec);
+    out.push('压缩服务  ' + (s === 'preset' ? '预设隔离域（agentPresets.serviceFor）'
+      : s === 'agent' ? 'agent 作用域'
+        : s === 'root' ? 'profile 作用域'
+          : '未取到'));
+  }
   const st = typeof env.compactionState === 'function'
     ? env.compactionState(exec)
     : (() => { const c = countCompactions(eventsOf(exec)); return { used: c.used, lock: c.lock, source: 'events' }; })();

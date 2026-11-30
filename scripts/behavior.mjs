@@ -565,19 +565,29 @@ section('11 与官方预设解耦');
     }
     return out;
   };
+  // 宿主 0.2.2-rc.3 起，标准预设把 compaction 放进 cordis:group 隔离组，
+  // 普通 Context 查找（含 agent.ctx）取不到，只能经 agentPresets.serviceFor 取。
+  // 因此允许 lib/engine.mjs 单点读取该服务的能力；其余源码仍不得依赖预设内部结构。
+  // 判定看「实际读取预设服务的调用」，不看注释与提示文案里出现的名词。
+  const allowed = new Set(['lib/engine.mjs']);
   const hits = [];
   for (const file of walk(srcDir)) {
     const rel = path.relative(srcDir, file).replace(/\\/g, '/');
     fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-      if (/agentPreset|agent-presets|presetService/.test(line) && rel !== 'tools/peer.mjs') {
-        hits.push(rel + ':' + (i + 1));
-      }
+      const readsPreset = /\.agentPresets\b/.test(line)
+        || /\.serviceFor\(/.test(line)
+        || /get\(\s*['"]agentPresets['"]\s*\)/.test(line);
+      if (readsPreset && !allowed.has(rel)) hits.push(rel + ':' + (i + 1));
     });
   }
-  ok(hits.length === 0, '插件源码不读取 agent 预设', hits.join('、'));
+  ok(hits.length === 0, '预设服务只在 engine 单点读取', hits.join('、'));
+  const eng = fs.readFileSync(path.join(srcDir, 'lib', 'engine.mjs'), 'utf8');
+  ok(/presetsOf\(/.test(eng) && /serviceFor\(agent, name\)/.test(eng), '预设隔离域只经 serviceFor 读取');
+  ok(/source: 'agent'/.test(eng) && /source: 'root'/.test(eng), '旧作用域保留为回退');
+  ok(!/presetId|presetName|preset\.id/.test(eng), '不读取预设名');
   const idx = fs.readFileSync(path.join(srcDir, 'index.mjs'), 'utf8');
   ok(/inject = \['tools', 'systemPrompt', 'sessionController'\]/.test(idx), '注入面只有官方扩缝');
-  ok(!/agentPresets/.test(idx), '注入面不含预设服务');
+  ok(!/inject\s*=\s*\[[^\]]*agentPresets/.test(idx), '注入面不含预设服务');
 }
 
 // ---------- 12 压缩范围：助手线全量，强制线保留尾部

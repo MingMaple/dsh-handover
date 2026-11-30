@@ -10,7 +10,7 @@ import path from 'node:path';
 import { isDir } from './lib/text.mjs';
 import { resolveConfig } from './lib/config.mjs';
 import { projCacheDir, readSelfPressure } from './lib/sessions.mjs';
-import { serviceOf } from './lib/engine.mjs';
+import { serviceOf, compactionSourceOf } from './lib/engine.mjs';
 import { compactionStateOf, stalePressureNote } from './lib/events.mjs';
 import { handoverMtimeMs, fileSha256 } from './lib/handover-io.mjs';
 import { readSessionState, writeSessionState, storeInfo as storeInfoOf } from './lib/store.mjs';
@@ -155,15 +155,24 @@ export function apply(ctx, config) {
     probeAgentScope(exec) {
       const out = { ctx: false, compaction: false, compactNow: false, tokenMeter: false, sessions: false, llm: false, agents: false };
       let c = null;
-      try { c = exec && exec.agent ? exec.agent.ctx : null; } catch { /* ignore */ }
+      let agent = null;
+      try { agent = exec && exec.agent ? exec.agent : null; } catch { /* ignore */ }
+      try { c = agent ? agent.ctx : null; } catch { /* ignore */ }
       if (!c) return out;
       out.ctx = true;
       for (const name of ['compaction', 'tokenMeter', 'sessions', 'llm', 'agents']) {
-        const v = serviceOf(c, null, name);
+        // 传 agent 而不是 null：预设隔离域里的服务只能经 agentPresets.serviceFor 取到。
+        const v = serviceOf(c, agent, name);
         out[name] = !!v;
         if (name === 'compaction' && v && typeof v.compactNow === 'function') out.compactNow = true;
       }
       return out;
+    },
+    /** 压缩服务的解析来源：preset / agent / root / null。 */
+    compactionSource(exec) {
+      let agent = null;
+      try { agent = exec && exec.agent ? exec.agent : null; } catch { /* ignore */ }
+      return compactionSourceOf(ctx, agent);
     },
     compactionCount(exec) {
       const st = compactionStateOf(this.selfId(exec), exec);

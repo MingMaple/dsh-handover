@@ -826,7 +826,8 @@ if (typeof reg.guardFn === 'function') {
   const gNew = reg.guardFn(guardExec('peer', { action: 'new', workspace: 'Demo库' }, 'session-proj', path.join(WS, 'Projects', 'Demo', 'Demo库'), 'Demo1'));
   ok(typeof gNew === 'string' && /仅属全局/.test(gNew), '项目会话不得建平级会话', String(gNew));
   writeRole({}, 'session-misc', { role: 'misc', task: '示例任务', source: 'test' });
-  const gMisc = reg.guardFn(guardExec('peer', { action: 'new', workspace: 'Misc' }, 'session-misc', path.join(WS, '_Misc', 'tasks', '示例任务'), '杂项1'));
+  // 守卫只认登记表里的标题或路径，按目录整段比（`_Misc`），写成 `Misc` 会被判成别的工作区。
+  const gMisc = reg.guardFn(guardExec('peer', { action: 'new', workspace: '_Misc' }, 'session-misc', path.join(WS, '_Misc', 'tasks', '示例任务'), '杂项1'));
   ok(gMisc === undefined, '杂项会话自建 Misc 换任应放行', String(gMisc));
 }
 

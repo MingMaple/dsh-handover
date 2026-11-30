@@ -17,7 +17,7 @@ import { judgeRotation, sessionStartOf } from './lib/rotation.mjs';
 import { rotationNoticeText } from './lib/inject.mjs';
 import { sendPrompt } from './lib/prompt.mjs';
 import { usableWindow, bandsFor, judgeLevel, growthOf, pressureOf, roiOf, lowRoiStreakOf, settlePendingAfter } from './lib/pressure.mjs';
-import { selectCompactionRange, selectFullRange, compactInTurn, INLINE_UNAVAILABLE } from './lib/engine.mjs';
+import { selectCompactionRange, selectFullRange, compactInTurn, INLINE_UNAVAILABLE, resolveService, compactionSourceOf } from './lib/engine.mjs';
 import { createInlineEngine } from './lib/inline-engine.mjs';
 import { compactionStateOf } from './lib/events.mjs';
 import { deriveSegments, segmentStats, segmentForSeq, gainRatio } from './lib/segments.mjs';
@@ -413,6 +413,45 @@ try {
   }, {}, undefined, PLAN);
 } catch (e) { missingCode = e.code; }
 eq('缺 compactRegion 时带证据停止', missingCode, INLINE_UNAVAILABLE);
+
+/* ---------------- 服务解析：预设隔离域优先 ---------------- */
+
+{
+  // 宿主 0.2.2-rc.3 起，标准预设把 compaction 放进 cordis:group 隔离组，
+  // 普通 Context 查找看不到，只能经 agentPresets.serviceFor 取。
+  const presetSvc = { compactRegion: async () => ({}) };
+  let asked = null;
+  const presets = {
+    serviceFor: (_agent, name) => { asked = name; return name === 'compaction' ? presetSvc : undefined; },
+  };
+  const agentWithPreset = { session: S1, ctx: { get: (n) => (n === 'agentPresets' ? presets : null) } };
+  const rootCtx = { get: (n) => (n === 'agentPresets' ? presets : null) };
+  const hit = resolveService(rootCtx, agentWithPreset, 'compaction');
+  eq('预设隔离域的服务经 serviceFor 取到', hit && hit.value === presetSvc, true);
+  eq('解析来源标为 preset', hit && hit.source, 'preset');
+  eq('serviceFor 收到服务名', asked, 'compaction');
+  eq('compactionSourceOf 报 preset', compactionSourceOf(rootCtx, agentWithPreset), 'preset');
+
+  // 预设域取不到时回落到 agent 作用域。
+  const agentSvc = { compactRegion: async () => ({}) };
+  const plainAgent = { session: S1, ctx: { compaction: agentSvc, get: () => null } };
+  const fallback = resolveService({}, plainAgent, 'compaction');
+  eq('预设域落空回落到 agent 作用域', fallback && fallback.value === agentSvc, true);
+  eq('回落来源标为 agent', fallback && fallback.source, 'agent');
+
+  // 预设服务抛错时不阻断旧路径。
+  const throwingPresets = { serviceFor: () => { throw new Error('boom'); } };
+  const throwAgent = {
+    session: S1,
+    ctx: { get: (n) => (n === 'agentPresets' ? throwingPresets : null), compaction: agentSvc },
+  };
+  const survived = resolveService({}, throwAgent, 'compaction');
+  eq('presets 抛错时仍回落到 agent 作用域', survived && survived.value === agentSvc, true);
+
+  // 三处都没有时返回 null，来源为空。
+  eq('三处均无服务时返回 null', resolveService({ get: () => null }, { ctx: { get: () => null } }, 'compaction'), null);
+  eq('未取到时来源为空', compactionSourceOf({ get: () => null }, { ctx: { get: () => null } }), null);
+}
 
 /* ---------------- 压缩主链：快照失败不阻断压缩 ---------------- */
 

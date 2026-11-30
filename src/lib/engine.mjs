@@ -19,25 +19,65 @@ class InlineCompactionError extends Error {
 }
 
 /**
- * 服务解析：优先 agent 作用域，其次 profile 作用域。
- * 作用域可能是属性直取，也可能是 get() 取，任一取法都可能抛错，因此逐个吞掉错误并按序降级。
- * 全部取不到时返回 null，由调用方决定该能力是否停用。
+ * 取 agentPresets 服务。预设隔离域里的服务只能经它转交。
+ * 宿主 0.2.2-rc.3 起，标准预设把 compaction 放进 `cordis:group` 隔离组，
+ * 组外的普通 Context 查找（含 agent.ctx）只命中 Host realm，取不到该服务。
  */
-export function serviceOf(ctx, agent, name) {
+export function presetsOf(ctx, agent) {
+  const owners = [];
+  try { if (agent && agent.ctx) owners.push(agent.ctx); } catch { /* ignore */ }
+  if (ctx) owners.push(ctx);
+  for (const owner of owners) {
+    try { if (owner.agentPresets) return owner.agentPresets; } catch { /* ignore */ }
+    try {
+      const v = typeof owner.get === 'function' ? owner.get('agentPresets') : null;
+      if (v) return v;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+/**
+ * 服务解析：预设隔离域 → agent 作用域 → profile 作用域。
+ * 作用域可能是属性直取，也可能是 get() 取，任一取法都可能抛错，因此逐个吞掉错误并按序降级。
+ * @returns {{value:any, source:'preset'|'agent'|'root'}|null} 全部落空返回 null
+ */
+export function resolveService(ctx, agent, name) {
+  try {
+    const presets = presetsOf(ctx, agent);
+    if (presets && agent && typeof presets.serviceFor === 'function') {
+      const v = presets.serviceFor(agent, name);
+      if (v) return { value: v, source: 'preset' };
+    }
+  } catch { /* ignore */ }
   try {
     const c = agent && agent.ctx;
     if (c) {
       let v = null;
       try { v = c[name]; } catch { /* ignore */ }
       if (!v) { try { v = typeof c.get === 'function' ? c.get(name) : null; } catch { /* ignore */ } }
-      if (v) return v;
+      if (v) return { value: v, source: 'agent' };
     }
   } catch { /* ignore */ }
   try {
     const v = ctx && ctx[name];
-    if (v) return v;
+    if (v) return { value: v, source: 'root' };
   } catch { /* ignore */ }
-  try { return ctx && typeof ctx.get === 'function' ? ctx.get(name) : null; } catch { return null; }
+  try {
+    const v = ctx && typeof ctx.get === 'function' ? ctx.get(name) : null;
+    return v ? { value: v, source: 'root' } : null;
+  } catch { return null; }
+}
+
+export function serviceOf(ctx, agent, name) {
+  const hit = resolveService(ctx, agent, name);
+  return hit ? hit.value : null;
+}
+
+/** 压缩服务当前从哪个作用域解析到，供 ho_status(view="diag") 定位。 */
+export function compactionSourceOf(ctx, agent) {
+  const hit = resolveService(ctx, agent, 'compaction');
+  return hit ? hit.source : null;
 }
 
 export function compactionOf(ctx, agent) {
@@ -242,14 +282,14 @@ export async function compactInTurn(ctx, agent, cfg, signal, plan) {
   if (!compaction || typeof compaction.compactRegion !== 'function') {
     throw new InlineCompactionError(
       INLINE_UNAVAILABLE,
-      '现象：compaction.compactRegion 不可用。原因：agent 作用域与 profile 作用域均未取到该服务。处置：升级宿主，或改用轮间压缩。',
+      '现象：compaction.compactRegion 不可用。原因：预设隔离域、agent 与 profile 作用域均未取到该服务。处置：确认宿主挂载了 compaction-basic；0.2.2-rc.3 起该服务在预设隔离组内，须经 agentPresets.serviceFor 取；或改用轮间压缩。',
     );
   }
   const meter = tokenMeterOf(ctx, agent);
   if (!meter || typeof meter.measure !== 'function') {
     throw new InlineCompactionError(
       INLINE_NO_METER,
-      '现象：tokenMeter.measure 不可用。原因：agent 作用域与 profile 作用域均未取到该服务。处置：升级宿主，或改用轮间压缩。',
+      '现象：tokenMeter.measure 不可用。原因：预设隔离域、agent 与 profile 作用域均未取到该服务。处置：确认宿主挂载了 token-meter；或改用轮间压缩。',
     );
   }
   const session = agent && agent.session;
