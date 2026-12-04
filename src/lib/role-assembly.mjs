@@ -314,8 +314,9 @@ export function createRoleAssembly(runtime) {
     // 迁移方式：缺省 ask（先问后迁）。显式 auto 与 direct 保持 1.0.2 语义，不问也不留 pending。
     const mode = i.migrate === 'direct' ? 'direct' : i.migrate === 'auto' ? 'auto' : 'ask';
     const sameIdentity = prevRole === role && prevProject === project && prevTask === task;
-    // 同一身份：不写盘、不登记。要唤醒时只补投首轮流程消息，避免「确认设置」与「唤醒」2 步
-    // 因为第二次点击被判成重复设置而丢掉首轮流程。
+    // 同一身份：不写盘、不登记。要唤醒时补投首轮指令。设定时按 wake=false 未投递的，
+    // 原文存在角色表的 notice 字段里，这里原样补投——重新生成的文本会走「角色未变」分支，
+    // 丢掉「先出体系再问」的流程与落位提示。
     if (sameIdentity && !prevPending) {
       if (i.wake === false) {
         return { ok: true, unchanged: true, role, project, task, live: false, delivered: false, error: '' };
@@ -323,20 +324,24 @@ export function createRoleAssembly(runtime) {
       let delivered = false;
       let error = '';
       let regName = '';
+      const stored = before.notice && typeof before.notice.msg === 'string' ? before.notice.msg : '';
       try {
         const cur = loadOffice(ws).lineages[lineageKeyOf(role, project, task)];
         if (cur && cur.current && String(cur.current.sessionId) === sid) regName = String(cur.current.name || '');
       } catch { /* 读不到登记表时不写名字 */ }
       try {
-        const msg = firstRoundMessageFor({ role, project, task, layout: String(before.layout || ''), layoutName: String(before.layoutName || '') }, {
+        const msg = stored || firstRoundMessageFor({ role, project, task, layout: String(before.layout || ''), layoutName: String(before.layoutName || '') }, {
           previousRole: prevRole,
           migrate: mode,
-          freshLayout: !String(before.layout || ''),
           name: regName,
         });
         if (msg) {
           const r = await sendPrompt(env.controller(), sid, msg, 'queue');
           delivered = !!(r && r.accepted);
+        }
+        if (delivered && stored) {
+          try { writeRoleStore(cfg, sid, { notice: null }); } catch { /* 清不掉只影响重复投递，不阻断 */ }
+          roleCache.delete(sid);
         }
       } catch (e) {
         error = msgOf(e);
@@ -348,7 +353,13 @@ export function createRoleAssembly(runtime) {
     let inPlace = false;
     let layout = '';
     let layoutName = '';
-    const interConvert = (prevRole === 'project' || prevRole === 'misc') && (role === 'project' || role === 'misc') && prevRole !== role;
+    // 项目↔杂项互转，以及同类别的换名（杂项 A → 杂项 B、项目 A → 项目 B），都按迁移处理：
+    // 只改类别或只改名字同样会让落点变化，不迁移就会把旧目录的体系留在原地。布局同名同类别
+    // 的（inPlace）由下面的分支单独识别，不进入迁移。
+    const scopedPrev = prevRole === 'project' || prevRole === 'misc';
+    const scopedNext = role === 'project' || role === 'misc';
+    const identityChanged = prevRole !== role || prevProject !== project || prevTask !== task;
+    const interConvert = scopedPrev && scopedNext && identityChanged;
     if (prevPending && sameIdentity) {
       // 重复设定同一身份：沿用未处理的迁移，不把布局当成已迁。
       layout = String(before.layout || '');
@@ -496,9 +507,22 @@ export function createRoleAssembly(runtime) {
         error = msgOf(e);
       }
     }
+    // 未投递（wake=false 或投递被拒）时把原文存进角色表，等「唤醒该会话」补投。
+    // 重新生成会走「角色未变」分支，流程与落位提示都会丢，所以存原文而非存参数。
+    if (msg && !delivered) {
+      try {
+        writeRoleStore(cfg, sid, { notice: { msg, at: stampTz(Date.now()) } });
+        roleCache.delete(sid);
+      } catch (e) {
+        error = error || ('首轮指令存档失败：' + msgOf(e));
+      }
+    } else if (delivered) {
+      try { writeRoleStore(cfg, sid, { notice: null }); roleCache.delete(sid); } catch { /* 无旧存档时清空也无害 */ }
+    }
     return {
       ok: true, role, project, task, layout, layoutName, live, delivered, error,
       placed, placeError,
+      noticeStored: !!(msg && !delivered),
       migrated: migration ? migration.mode : '',
       migrationSummary: migration ? migration.summary : '',
       changes: migration ? (migration.changes || []) : [],

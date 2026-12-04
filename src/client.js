@@ -863,7 +863,7 @@ window.__ModuleLoader__.load({
                     return next;
                   });
                   setRoleBad(false);
-                  setRoleMsg("请确认角色与名称，再点击「确认设置」。确认后按钮变为「唤醒该会话」；不唤醒也可以，该会话首轮会问是否迁移文件体系。");
+                  setRoleMsg("请确认角色与名称，再点击「确认设置」。确认后按钮变为「唤醒该会话」；不点击唤醒也可以，该会话下一次收到消息时会先执行首轮指令。");
                 },
               }, "设置角色");
         return h("tr", { key: i },

@@ -24,6 +24,7 @@ import { writeSnapshot } from './checkpoint.mjs';
 import { judgeAssistantCompact } from './compact-gate.mjs';
 import { signalOf } from './abort.mjs';
 import { readSessionState } from './store.mjs';
+import { takePendingNotice } from './role.mjs';
 import { sendPrompt } from './prompt.mjs';
 
 /** 创建压缩主链。runtime 注入共享状态与依赖。 */
@@ -322,6 +323,11 @@ export function createInlineEngine(runtime) {
       noteTriggerSkip(sid, 'inline-inflight', null);
       return out;
     }
+
+    // 首轮指令：设置页「确认设置」后未点唤醒时，原文存在角色条目的 notice 字段。
+    // 在步骤边界取出注入一次，保证用户自己发出第一条消息时同样经过一轮询问流程。
+    const firstRound = takePendingNotice(cfg, sid);
+    if (firstRound) out.push(contextMessage(firstRound, 'first-round'));
     const stepNum = Number(payload && payload.step);
     const atTurnStart = !Number.isFinite(stepNum) || stepNum <= 1;
     const signal = payload ? payload.signal : undefined;

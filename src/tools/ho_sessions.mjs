@@ -154,7 +154,7 @@ export function pmSessionsTool(env) {
           if (Array.isArray(r.manual) && r.manual.length) out.push('须由本会话改写身份字段：' + r.manual.join('、'));
         }
         out.push('布局：' + (r.layout || '按类别') + (r.layoutName ? '「' + r.layoutName + '」' : ''));
-        if (r.migrated) out.push('下一步：向当前用户列出文件体系，含目录结构与规范文件。请其选择：一键建成，或先修改。');
+        if (r.migrated) out.push('下一步：将文件体系列给当前用户，含目录结构、各文件用途与规范文件，并说明仍需调整的条目。请其选择：直接建立，或继续讨论。');
         else out.push('下一步：文件零移动，体系按原位置继续使用。按新身份核对注册与身份字段。');
         return { text: out.join(NL) };
       }

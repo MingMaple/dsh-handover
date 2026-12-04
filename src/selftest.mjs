@@ -604,8 +604,8 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
   });
   const opts = { ws: 'E:/x', cfg: dflt, system: '', consents: [], guard: true };
   const withPending = manualFor(pendingInfo, opts);
-  check('待确认迁移：提示段要求首轮先问', /首轮先问当前用户是否迁移文件体系/.test(withPending), withPending.slice(0, 400));
-  check('待确认迁移：提示段写明答复前不搬', /得到答复前不移动任何文件/.test(withPending));
+  check('待确认迁移：提示段要求首轮先问', /首轮先向当前用户提出「是否迁移文件体系」/.test(withPending), withPending.slice(0, 400));
+  check('待确认迁移：提示段写明答复前不搬', /获得答复前不移动任何文件/.test(withPending));
   const without = manualFor(base, opts);
   check('无待确认：提示段不写询问行', !/首轮先问当前用户是否迁移文件体系/.test(without));
 }
@@ -1494,6 +1494,48 @@ check('布局缺省时两轴相同', layoutOf({ role: 'project', project: 'P' })
   check('显式 direct：旧体系进备份', dirE.migrated === 'direct' && !isFile(path.join(axWs, '_Misc', 'tasks', 'SE', 'Handover.md')), JSON.stringify({ m: dirE.migrated }));
   check('显式 direct：新位置为空目录', isDir(path.join(axWs, '_Project_Meta', 'SE')) && !isFile(path.join(axWs, '_Project_Meta', 'SE', 'Handover.md')));
 
+  // 四之二、两步设定：确认设置只存档，唤醒补投原文；同类别改名走迁移。
+  const ntCfg = { workspaceRoot: axWs, rolesPath: path.join(axWs, 'roles-notice.json'), roleGating: 'off' };
+  const ntSent = [];
+  const ntAssembly = createRoleAssembly({
+    ctx: { agents: { get: () => null, list: () => [] } },
+    cfg: ntCfg,
+    env: {
+      log: () => {},
+      controller: () => ({
+        prompt: async (req) => { ntSent.push(req.content[0].text); return { accepted: true }; },
+      }),
+    },
+    perStep: false,
+    registered: new Set(),
+    initErrors: [],
+    walkUpToWorkspace: () => axWs,
+  });
+  const S_N = 'session-axis-notice';
+  const firstSet = await ntAssembly.applyRole({ sessionId: S_N, role: 'misc', task: 'NT', wake: false });
+  const entN = readRoles(ntCfg).sessions[S_N];
+  check('两步设定：确认设置不投递', firstSet.ok === true && firstSet.delivered === false && ntSent.length === 0, JSON.stringify({ ok: firstSet.ok, d: firstSet.delivered }));
+  check('两步设定：首轮原文存入角色表', !!(entN.notice && typeof entN.notice.msg === 'string') && entN.notice.msg.indexOf('初步文件体系') !== -1, JSON.stringify(entN.notice));
+  const woke = await ntAssembly.applyRole({ sessionId: S_N, role: 'misc', task: 'NT', wake: true });
+  check('两步设定：唤醒补投原文', woke.delivered === true && ntSent.length === 1 && ntSent[0] === (entN.notice && entN.notice.msg), JSON.stringify({ d: woke.delivered, n: ntSent.length }));
+  check('两步设定：唤醒后清掉存档', !readRoles(ntCfg).sessions[S_N].notice, JSON.stringify(readRoles(ntCfg).sessions[S_N]));
+  await ntAssembly.applyRole({ sessionId: S_N, role: 'misc', task: 'NT', wake: true });
+  check('再次唤醒：只投短句不含流程', ntSent.length === 2 && ntSent[1].indexOf('初步文件体系') === -1 && ntSent[1].indexOf('未变') !== -1, ntSent[1] || '');
+  const S_N2 = 'session-axis-notice2';
+  await ntAssembly.applyRole({ sessionId: S_N2, role: 'misc', task: 'NTQ', wake: false });
+  const { takePendingNotice } = await import('./lib/role.mjs');
+  const taken = takePendingNotice(ntCfg, S_N2);
+  check('首轮指令：未唤醒时步骤边界可取出存档', taken.indexOf('初步文件体系') !== -1, taken.slice(0, 100));
+  check('首轮指令：取出后清除存档', takePendingNotice(ntCfg, S_N2) === '');
+  const ntDir = path.join(axWs, '_Misc', 'tasks', 'NT');
+  fs.writeFileSync(path.join(ntDir, 'Marker.md'), '# 标记' + NL2, 'utf8');
+  const renN = await ntAssembly.applyRole({ sessionId: S_N, role: 'misc', task: 'NT2', wake: false });
+  check('同类别改名：先问后迁', renN.ok === true && renN.pending === true, JSON.stringify({ ok: renN.ok, p: renN.pending, e: renN.error }));
+  check('同类别改名：旧目录文件未动', isFile(path.join(ntDir, 'Marker.md')) && !isFile(path.join(axWs, '_Misc', 'tasks', 'NT2', 'Marker.md')));
+  const renN2 = ntAssembly.chooseMigration({ sessionId: S_N, apply: true });
+  check('同类别改名：迁移后落到新名目录', renN2.ok === true && renN2.migrated === true && isFile(path.join(axWs, '_Misc', 'tasks', 'NT2', 'Marker.md')), JSON.stringify({ ok: renN2.ok, m: renN2.migrated, e: renN2.error }));
+  check('同类别改名：布局按新名解析', readRoles(ntCfg).sessions[S_N].layout === 'misc' && handoverPathFor(axWs, resolveRole({ cfg: ntCfg, sessionId: S_N })).path === path.join(axWs, '_Misc', 'tasks', 'NT2', 'Handover.md'), JSON.stringify(readRoles(ntCfg).sessions[S_N]));
+
   // 五、工具面：项目会话可了结；代他人调用被拒。
   const axToolEnv = {
     cfg: axCfg,
@@ -2301,8 +2343,8 @@ for (const c of cases) {
   check('落位：按路径匹配已注册工作区', !!row && row.id === 'w1', JSON.stringify(row));
   const { firstRoundMessageFor } = await import('./lib/manual.mjs');
   const flow = firstRoundMessageFor({ role: 'misc', task: 'X' }, { previousRole: 'plain' });
-  check('首轮流程含方案与两种选择',
-    flow.indexOf('初步文件体系') !== -1 && flow.indexOf('一键建立') !== -1 && flow.indexOf('继续讨论') !== -1, flow.slice(0, 200));
+  check('首轮流程含方案与两种去向',
+    flow.indexOf('初步文件体系') !== -1 && flow.indexOf('直接建立') !== -1 && flow.indexOf('继续讨论') !== -1, flow.slice(0, 200));
   // 宿主对 cwd 不符的会话只给英文原话；落位层要翻成可处置的中文。
   const { placeSession } = await import('./lib/place.mjs');
   const fakeEnv = {

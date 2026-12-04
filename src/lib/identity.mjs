@@ -314,11 +314,11 @@ export function migrateIdentity(input) {
   if (!prevOk || (nextKind !== 'project' && nextKind !== 'misc')) {
     throw new Error('身份互转只处理项目、杂项与全局任务。请调整 prev.role 与 next.role。');
   }
-  if (prevKind === nextKind) throw new Error('身份未变化，无需迁移。');
 
   const oldName = prevKind === 'project' ? String(prev.project || '') : String(prev.task || '');
   const newName = nextKind === 'project' ? String(next.project || '') : String(next.task || '');
   if (!oldName || !newName) throw new Error('缺旧名或新名。请提供 prev 与 next 的名称。');
+  if (prevKind === nextKind && String(oldName) === String(newName)) throw new Error('身份未变化，无需迁移。');
 
   // 清单与移动由同一函数产出：每做一步记一条，调用方不再另算一遍。
   const changes = [];
@@ -427,7 +427,8 @@ export function migrateIdentity(input) {
     if (moveOne(path.join(srcMeta, 'System.md'), path.join(metaDir, 'System.md'), rec)) moved.push('System.md');
     for (const name of listDir(srcMeta)) {
       const s = path.join(srcMeta, name);
-      const d = path.join(destLib, name);
+      // 目标仍是项目时，元数据目录的剩件归 _Project_Meta/<新名>；转杂项时并入库根。
+      const d = path.join(toProject ? destMeta : destLib, name);
       if (isBakName(name)) { rec('skip', s, d, '备份文件不随迁'); continue; }
       if (fs.existsSync(d)) continue;
       fs.renameSync(s, d);

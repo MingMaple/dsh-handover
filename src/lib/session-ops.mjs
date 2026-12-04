@@ -330,15 +330,17 @@ export async function sessionNew(env, args, exec, signal) {
     || (finalRole === 'misc' ? path.join(ws, '_Control_Center', 'rules', 'Misc_Task_Standard.md') : '');
   const pendingLines = pending ? [
     '身份已独立，文件体系未动：体系仍在 ' + (hp.path ? path.dirname(hp.path) : '原布局') + '。',
-    '首轮只问不搬：先问当前用户一句「是否迁移文件体系」，答复前不得移动任何文件。',
+    '首轮只问不搬：先向当前用户提出「是否迁移文件体系」，获得答复前不得移动任何文件。',
     '报数：库内写死绝对路径的命中数由插件在角色设定消息里给出；逐条核对后再动手。',
-    '答复后用 ho_sessions(action="migration-choice", migrate=true 或 false) 了结，不要自行搬移。',
-    '迁移后向当前用户列出文件体系，含目录结构与规范文件。请其选择：一键建成，或先修改。',
+    '答复后调用 ho_sessions(action="migration-choice", migrate=true 或 false) 了结，不得自行搬移。',
+    '迁移完成后，将文件体系列给当前用户，含目录结构、各文件用途与规范文件，并说明仍需调整的条目。',
   ] : [];
   const bootstrap = finalRole === 'project' || finalRole === 'misc' ? [
-    '若交接为空、本会话是新任务的起点：先问清当前用户要做的事：目标、范围与保留要求。',
-    '理解后列出任务大纲或解析，请当前用户确认理解是否正确。',
-    '确认后给出初步文件体系，请其选择：一键建成，或先修改。',
+    '若交接为空、本会话是新任务的起点，按下列 4 步执行，不得跳步：',
+    '一、问清当前用户要做的事：目标、范围与保留要求。',
+    '二、列出任务大纲，请当前用户确认理解是否正确。',
+    '三、依照任务库 templates 与 rules 目录中的模板，拟定一套初步文件体系，写明目录结构、各文件用途与落点，整段贴入回复。',
+    '四、请当前用户选择：直接建立，或继续讨论。选择直接建立后方可创建目录与文件；选择继续讨论的，改到用户认可后再建立。未经用户同意，不得创建目录，不得写入体系注册。',
   ] : [];
   const text = args.message || [
     ...pendingLines,

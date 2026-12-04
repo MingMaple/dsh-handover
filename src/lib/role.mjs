@@ -207,6 +207,20 @@ export function pendingOf(entry) {
   return p && p.kind === PENDING_MIGRATION ? p : null;
 }
 
+/**
+ * 取走待补投的首轮指令：设置页「确认设置」后未点唤醒时，指令原文存在角色条目的 notice 字段，
+ * 由步骤边界取出注入一次并清除。没有存档时返回空串。
+ */
+export function takePendingNotice(cfg, sessionId) {
+  const sid = String(sessionId || '');
+  if (!sid) return '';
+  const entry = readRoles(cfg).sessions[sid] || {};
+  const msg = entry.notice && typeof entry.notice.msg === 'string' ? entry.notice.msg : '';
+  if (!msg) return '';
+  try { writeRole(cfg, sid, { notice: null }); } catch { /* 清不掉只影响重复投递，不阻断本步 */ }
+  return msg;
+}
+
 /** cwd 落在 Projects/<名>/ 或 _Misc/tasks/<任务>/ 里就据此判定；名字不合法一律不认。 */
 export function roleFromPath(cwd) {
   const seg = parts(cwd);

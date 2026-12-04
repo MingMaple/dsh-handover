@@ -486,7 +486,7 @@ export function pmPeerTool(env) {
         session_id: { type: 'string', description: '目标会话 id，取自 `list` 输出。例：`session-3f2a9c`。' },
         sessions: { type: 'array', items: { type: 'string' }, description: '`collect`、`collab` 的目标会话 id 清单。例：`["session-a1","session-b2"]`。' },
         message: { type: 'string', description: '`send` 的消息正文，不得为空。' },
-        mode: { type: 'string', enum: ['queue', 'steer'], description: '`send` 的投递方式：`queue` 排队，`steer` 立即插入。缺省 `queue`。' },
+        mode: { type: 'string', enum: ['queue', 'steer'], description: '`send` 的投递方式：`queue` 排到下一轮；`steer` 立即插入最近一步，对方空闲时开一轮。缺省 `queue`。' },
         wait: { type: 'boolean', description: '`send` 为 `true` 时投递后等待回复。缺省 `false`。' },
         collabMode: { type: 'string', enum: ['start', 'end'], description: '`collab` 的开关：`start` 注册协作，`end` 解除限制。' },
         timeout_ms: { type: 'number', description: '`send`、`wait`、`collect` 的等待上限，单位毫秒，最低 120000。' },

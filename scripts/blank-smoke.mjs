@@ -976,9 +976,9 @@ ok(guideText.indexOf('向其讲清楚你的需求之后，各会话会自行组�
 ok(guideText.indexOf('法一') !== -1 && guideText.indexOf('法二') !== -1 && guideText.indexOf('法三') !== -1, '归还应列全三法');
 ok(guideText.indexOf('交出整个项目') !== -1, '暂任应写明整项目暂任');
 ok(guideText.indexOf('外部暂任会话不属于 DSH') !== -1, '约定应写明外部暂任会话不属于 DSH');
-ok(guideText.indexOf('无论是否点击，该会话首轮都会问是否迁移文件体系') !== -1, '身份切换应写明不唤醒也会首轮询问');
+ok(guideText.indexOf('不点击也可以，该会话下一次收到消息时会先执行首轮指令') !== -1, '身份切换应写明不点唤醒也会执行首轮指令');
 ok(guideText.indexOf('理解后列出任务大纲，请你确认理解是否正确') !== -1, '建会话应先确认理解再给体系');
-ok(guideText.indexOf('迁移后给出一套文件体系，并问一键建成还是修改') !== -1, '身份切换迁移后应给体系并问建成方式');
+ok(guideText.indexOf('迁移完成后列出一套文件体系，请你选择直接建立或继续讨论') !== -1, '身份切换迁移后应给体系并问去向');
 ok(guideText.indexOf('当你认为助手的实现和你与助手的讨论不符') !== -1, '回读原文应写明适用场景');
 ok(guideText.indexOf('一键部署') !== -1, '首次安装条目应写操作步骤');
 ok(!/建立文件体系|压缩|查在任|列出当前会话/.test((payload.guide.sections || []).map((s) => (s.items || []).map((i) => i.title).join('')).join('')), '自动流程与侧栏可见项不应单列成用户条目');

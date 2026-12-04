@@ -194,7 +194,7 @@ export function scopedManual(info, opts) {
   ];
   if (axesLine) head.push(axesLine);
   if (info.pending) {
-    head.push('迁移待确认：文件体系仍在旧布局。本会话首轮先问当前用户是否迁移文件体系。得到答复前不移动任何文件。答复后用 ho_sessions 的 migration-choice 了结。迁移后列出文件体系，并请用户选择一键建成或先修改。');
+    head.push('迁移待确认：文件体系仍在旧布局。首轮先向当前用户提出「是否迁移文件体系」，获得答复前不移动任何文件。答复后调用 ho_sessions 的 migration-choice 了结。迁移完成后，将文件体系列给当前用户，含目录结构、各文件用途与规范文件，并说明仍需调整的条目。');
   }
   const lines = head.concat([
     info.role === 'project'
@@ -288,36 +288,35 @@ export function firstRoundMessageFor(info, opts) {
   const label = scopeLabel(info);
   const lay = layoutOf(info);
   const lines = [];
-  lines.push('【dsh-handover 角色设定】本会话已设为「' + label + '」。');
+  lines.push('【dsh-handover 角色设定】本会话角色为「' + label + '」。');
   if (o.pending) {
     const where = o.pendingPath || '';
-    lines.push('身份已切换，文件体系未动。类别为 ' + label + '，体系仍在' + (LAYOUT_LABEL[lay.kind] || lay.kind) + '「' + lay.name + '」' + (where ? '（' + where + '）' : '') + '。');
-    lines.push('首轮只问不搬：先问当前用户一句「是否迁移文件体系」。得到答复前不得移动任何文件，也不得自行改角色表。');
-    lines.push('报数：' + scanReportText(o.scan) + '迁到新布局后，这些写死的路径要逐一核对。');
+    lines.push('身份已切换，文件体系尚未迁移。类别为 ' + label + '，体系仍在' + (LAYOUT_LABEL[lay.kind] || lay.kind) + '「' + lay.name + '」' + (where ? '（' + where + '）' : '') + '。');
+    lines.push('首轮只问不搬。先向当前用户提出一项待决事项：是否迁移文件体系。获得答复前，不得移动任何文件，不得改写角色表。');
+    lines.push('报数：' + scanReportText(o.scan) + '迁到新布局后，下列写死的路径须逐条核对。');
     for (const s of scanSampleLines(o.scan, 3)) lines.push(s);
-    lines.push('2 种后果：不迁移，文件零移动，只改身份与登记，体系按原位置继续使用。');
-    lines.push('迁移，按清单搬移，交接、体系注册与总览中的身份字段由本会话重写。');
-    lines.push('迁移后向当前用户列出文件体系，含目录结构与规范文件。请其选择：一键建成，或先修改。');
-    lines.push('答复后用 ho_sessions(action="migration-choice", migrate=true 或 false) 了结。');
-    lines.push('true 执行迁移并回清单，false 清除待确认、原地保留。');
+    lines.push('2 种处理方式。其一，不迁移：文件零移动，仅改身份与登记，体系在原位置继续使用。');
+    lines.push('其二，迁移：按清单搬移，交接、体系注册与总览中的身份字段由本会话改写。');
+    lines.push('答复后调用 ho_sessions(action="migration-choice", migrate=true 或 false) 了结此事项。');
+    lines.push('true 执行迁移并回报清单；false 清除待确认，文件原地保留。');
+    lines.push('迁移完成后，将文件体系列给当前用户，含目录结构、各文件用途与规范文件，并说明仍需调整的条目。');
   } else if (o.previousRole === 'project' || o.previousRole === 'misc') {
     if (o.inPlace) {
-      lines.push('身份已改为「' + label + '」，文件已在同名布局原位，未移动、也无需询问。按新身份口径核对体系注册与交接的身份字段即可。');
+      lines.push('身份已改为「' + label + '」，文件位于同名布局，未移动，也无需询问。按新身份核对体系注册与交接中的身份字段即可。');
     } else if (o.previousRole !== role) {
       lines.push(o.migrate === 'direct'
         ? '已按「直接建」处理：旧文件未移动，请按体系模板建立本任务体系。'
         : '已按标准流程完成迁移：' + (o.moveNote || '旧库已快照后移动，位置见交接。'));
-      lines.push('若当前用户希望改用另一种方式，请说明差异，不得自行再次迁移。');
+      lines.push('若当前用户希望改用另一种方式，说明差异即可，不得自行再次迁移。');
     } else {
-      lines.push('角色未变：沿用既有体系与注册名。');
+      lines.push('角色与注册名未变，沿用既有文件体系。本轮不重建体系，不改注册名。');
     }
   } else {
-    lines.push('首轮按这个顺序做，不得跳步。');
-    lines.push('一、先列出本会话目前已管着的文件与目录，说清哪些要继续用。');
-    lines.push('二、按体系模板设计一套初步文件体系，整段贴到回复里。');
-    lines.push('三、问当前用户：一键建立，还是继续讨论。');
-    lines.push('四、选讨论就按意见改到用户满意为止；选一键建立才动手建目录。');
-    lines.push('五、未经用户同意，不得创建任何目录，也不得写体系注册。');
+    lines.push('本会话此前没有项目或杂项体系。首轮按下列 4 步执行，不得跳步。');
+    lines.push('一、列出本会话目前已经管理的文件与目录，逐项说明哪些继续沿用、哪些不再需要。');
+    lines.push('二、依照任务库 templates 与 rules 目录中的模板，拟定一套初步文件体系，写明目录结构、各文件的用途与落点，整段贴入回复。');
+    lines.push('三、请当前用户选择：按此体系直接建立，或继续讨论。');
+    lines.push('四、选择直接建立的，方可创建目录与文件；选择继续讨论的，改到用户认可后再建立。未经用户同意，不得创建任何目录，不得写入体系注册。');
   }
   for (const l of changesBlock(o.changes)) lines.push(l);
   lines.push('名称：' + (o.name ? '本会话注册名为「' + o.name + '」，不得自行修改。' : '本会话尚无注册名。与当前用户确认名称后，用 ho_sessions(action="office-register", name="…") 注册。注册后不得自行修改，改名由全局处理。'));
