@@ -1,6 +1,6 @@
 # dsh-handover
 
-覆盖长任务从立项到归档全过程的上下文治理工作流。DeepSeek Harness（DSH）插件，当前版本 1.1.3。支持 DSH 0.2.1-rc.2 至 0.3.0，不含 0.3.0 及其候选版；准确范围见 `package.json` 的 `engines.dsh`。已在 0.2.2-rc.5 上实测通过。
+覆盖长任务从立项到归档全过程的上下文治理工作流。DeepSeek Harness（DSH）插件，当前版本 1.1.4。支持 DSH 0.2.1-rc.2 至 0.3.0，不含 0.3.0 及其候选版；准确范围见 `package.json` 的 `engines.dsh`。已在 0.2.2-rc.5 上实测通过。
 
 ## 为什么需要
 

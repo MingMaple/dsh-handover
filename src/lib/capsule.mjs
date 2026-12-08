@@ -58,25 +58,28 @@ function labelOf(input) {
 
 function headLine(input) {
   // 压缩后读数可能滞后一轮（D-171）：拿不到可信值就写「待下一轮校准」，不填数。
+  // 该抬头是压缩后上下文的固定首行，样式按写作规范控制：一句连排，不用竖线分格。
   const afterKnown = typeof input.after === 'number' && Number.isFinite(input.after);
-  const arrow = '压缩前 ' + kText(input.before) + '，压缩后 ' + (afterKnown ? kText(input.after) : '待下一轮校准');
-  const shadow = typeof input.shadow === 'number' && Number.isFinite(input.shadow)
-    ? '本次遮蔽 ' + kText(input.shadow) : '本次遮蔽 未核';
   const ratio = afterKnown ? ratioOf(input.before, input.after) : null;
-  const seq = '第 ' + (Number.isFinite(input.count) ? input.count : '?') + '/'
-    + (Number.isFinite(input.max) ? input.max : '?') + ' 次';
-  return labelOf(input) + ' ' + [arrow, shadow, '缩减 ' + pct(ratio), seq].join('｜');
+  const parts = [
+    '压缩前 ' + kText(input.before) + '，压缩后 ' + (afterKnown ? kText(input.after) : '待下一轮校准'),
+    '本次遮蔽 ' + (typeof input.shadow === 'number' && Number.isFinite(input.shadow) ? kText(input.shadow) : '未核'),
+    '缩减 ' + (ratio !== null ? pct(ratio) : '未核'),
+    '第 ' + (Number.isFinite(input.count) ? input.count : '?') + '/'
+      + (Number.isFinite(input.max) ? input.max : '?') + ' 次',
+  ];
+  return labelOf(input) + ' ' + parts.join('，') + '。';
 }
 
 function constraintsLine(constraints, missing) {
   if (!constraints.length) return '约束（逐条原文）：（无）';
   const miss = new Set(Array.isArray(missing) ? missing : []);
   const rows = constraints.map((text, i) => (i + 1) + ') ' + text + (miss.has(text) ? MISSING_MARK : ''));
-  return '约束（逐条原文）：' + rows.join('；');
+  return '约束（逐条原文）：' + NL + rows.join(NL);
 }
 
 function recallLine(path) {
-  return '锚点 ' + path + '｜需要历史原文时用 ho_status(view="recall", query="…")';
+  return '锚点 ' + path + '。需要历史原文时用 ho_status(view="recall", query="…")。';
 }
 
 /** 按换行与句末标点切句；空白句丢弃。 */
@@ -167,8 +170,8 @@ export function renderCapsule(input) {
 
   return [
     headLine(i),
-    '目标：' + goal + (status ? '｜状态：' + status : ''),
+    '目标：' + goal + (status ? '。状态：' + status : ''),
     constraintsLine(constraints, i.missing),
-    '近期关键字摘录：' + (excerpts.length ? excerpts.join('；') : '（无）'),
+    '近期关键字摘录：' + (excerpts.length ? NL + excerpts.join(NL) : '（无）'),
   ].join(NL);
 }

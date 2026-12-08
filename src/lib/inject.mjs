@@ -28,6 +28,8 @@ function bandText(bands) {
 
 /**
  * 压力画像一行：上下文、余量、近 3 轮增速与 3 档线。
+ * 一句连排，不用竖线分格；该行每轮注入，是全上下文出现频次最高的固定文本，
+ * 样式按写作规范 W-09 控制单句长度，避免成为格式样板。
  * 未知值写「未核」，不编造。
  */
 export function pressureLineText(profile) {
@@ -46,8 +48,8 @@ export function pressureLineText(profile) {
   const growthPart = typeof g === 'number' && Number.isFinite(g)
     ? '近3轮 ' + (g > 0 ? '+' : '') + kText(g) + '/轮'
     : '近3轮 未核';
-  const bandPart = win !== null ? '线 ' + bandText(p.bands) : '线 未核/未核/未核';
-  return head + '｜' + headroom + '｜' + growthPart + '｜' + bandPart;
+  const bandPart = win !== null ? '档线 ' + bandText(p.bands) : '档线 未核/未核/未核';
+  return [head, headroom, growthPart, bandPart].join('，') + '。';
 }
 
 /**

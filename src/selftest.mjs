@@ -624,6 +624,34 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
   check('分叉：按工作目录认杂项', roleFromPath('E:\\W\\_Misc\\tasks\\巡检\\x') && roleFromPath('E:\\W\\_Misc\\tasks\\巡检\\x').role === 'misc');
   check('分叉：全局根不推断角色', roleFromPath('E:\\W') === null);
 }
+// 硬性重读规则：常驻两种角色提示段，不做判定；压缩后与换任接续后，按索引取用的机制必须重读正文。
+{
+  const rereadOpts = { ws: 'E:/x', cfg: dflt, system: '', consents: [], guard: true };
+  const rereadCases = [
+    ['全局', manualFor({ role: 'global', source: 'store', sessionId: 'session-rg' }, rereadOpts)],
+    ['项目', manualFor({ role: 'project', project: '演示', task: '', layout: 'project', layoutName: '演示', source: 'store', sessionId: 'session-rp' }, rereadOpts)],
+    ['杂项', manualFor({ role: 'misc', project: '', task: '巡检', layout: 'misc', layoutName: '巡检', source: 'store', sessionId: 'session-rm' }, rereadOpts)],
+    ['全局任务', manualFor({ role: 'global-task', project: '', task: '排查', layout: 'global-task', layoutName: '排查', source: 'store', sessionId: 'session-rt' }, rereadOpts)],
+  ];
+  for (const [roleName, text] of rereadCases) {
+    const cnt = (k) => text.split(k).length - 1;
+    check(roleName + '：提示段含硬性重读条款且只出现一次', cnt('硬性重读') === 1, text.slice(-900));
+    check(roleName + '：条款覆盖压缩后与换任接续后', /上下文被压缩后，以及换任接续后/.test(text));
+    check(roleName + '：条款要求按原索引重新读取正文', /按原索引重新读取正文后再执行/.test(text));
+    check(roleName + '：条款点名 rules-read 的文档与节', /ho_docmap\(action="rules-read", doc=…, section=…\) 的文档与节/.test(text));
+    check(roleName + '：条款点名任务库 rules 与 templates', /任务库 rules\/ 与 templates\/ 内的规范/.test(text));
+    check(roleName + '：条款点名提示段内的按需取用指针', /本节各条指针所指向的正文/.test(text));
+    check(roleName + '：条款禁止凭记忆、摘要与胶囊代行', /不得凭压缩前的记忆执行/.test(text) && /不得以摘要或胶囊代行正文/.test(text));
+    check(roleName + '：条款禁止以已读过为由跳过', /不得以「已读过」「内容已知」为由跳过重读/.test(text));
+    check(roleName + '：条款落在「六、按需取用」节内', text.indexOf('六、按需取用') < text.indexOf('硬性重读'), text.slice(text.indexOf('六、按需取用'), text.indexOf('六、按需取用') + 120));
+  }
+  const manualRule = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'templates', 'Runtime_Manual.md'), 'utf8');
+  check('运行时手册写明硬性重读一节', /### 1\.1 硬性重读/.test(manualRule));
+  check('运行时手册与提示段同一口径：压缩后与换任接续后', /上下文被压缩后，以及换任接续后/.test(manualRule));
+  check('运行时手册与提示段同一口径：按原索引重新读取正文', /按原索引重新读取正文后再执行/.test(manualRule));
+  check('运行时手册与提示段同一口径：3 类索引机制', /rules-read[\s\S]*rules\/` 与 `templates\//.test(manualRule) && /按需取用」各条指针/.test(manualRule));
+  check('运行时手册与提示段同一口径：不得凭记忆、摘要与胶囊代行', /不得凭压缩前的记忆执行/.test(manualRule) && /不得以摘要或胶囊代行正文/.test(manualRule));
+}
 check('rubric 不超过 220 字', rubricText().length <= 220, String(rubricText().length));
 check('rubric 含 fire 四条', /子任务闭环/.test(rubricText()) && /即将切换阶段/.test(rubricText())
   && /噪声不少于 30%/.test(rubricText()) && /余量低于预计下一阶段增量/.test(rubricText()));

@@ -16,6 +16,21 @@ const NL = String.fromCharCode(10);
 /** 插件完整手册的指针（各档角色共用）。 */
 const RUNTIME_POINTER = '细节按节取用：ho_docmap(action="rules-read", doc="runtime", section=…)。';
 
+/**
+ * 硬性重读规则（各档角色共用）：常驻，不做运行时判定，不设开关。
+ * 压缩与更替会话之后，按索引取用的机制一律按原索引重读正文；
+ * 凭压缩前记忆、摘要或胶囊代行，是约束在长上下文与压缩后失效的直接原因。
+ */
+export const REREAD_RULE_LINES = [
+  '硬性重读（常驻条款，不设判定与开关）：',
+  '- 上下文被压缩后，以及换任接续后，凡按索引取用的机制，必须按原索引重新读取正文后再执行。',
+  '- 按索引取用的机制包括 3 类。',
+  '- 其一，ho_docmap(action="rules-read", doc=…, section=…) 的文档与节。其二，任务库 rules/ 与 templates/ 内的规范。其三，本节各条指针所指向的正文。',
+  '- 不得凭压缩前的记忆执行，不得以摘要或胶囊代行正文，不得以「已读过」「内容已知」为由跳过重读。压缩后残留的记忆是残缺版本。',
+  '- 胶囊承载目标、已定方案、下一步与易错点，只用于定位。规范、手册与模板的正文不由此替代。',
+  '- 执行前核对：本轮动用某份索引机制时，先确认其正文已在当前上下文内完整读取。未读取的，先读后做。',
+];
+
 /** 通用规范的位置与查找范围（各档角色共用，必须同一句）。 */
 const STANDARDS_POINTER = '通用规范位于 _Control_Center/standards/（每条规范一个子目录）。该目录由工作区自管，插件只建空目录，不预置任何规范。当前用户提出「按某某规范进行」时，查找范围包括本库（本会话所在的工作区）与该目录。';
 
@@ -147,6 +162,7 @@ export function globalManual(opts) {
     '',
     '六、按需取用',
     RUNTIME_POINTER,
+    ...REREAD_RULE_LINES,
     STANDARDS_POINTER,
     STANDARDS_WRITE_GLOBAL,
     ...triggerIndexLines(o),
@@ -224,6 +240,7 @@ export function scopedManual(info, opts) {
     '',
     '六、按需取用',
     RUNTIME_POINTER,
+    ...REREAD_RULE_LINES,
     STANDARDS_POINTER,
     STANDARDS_WRITE_SCOPED,
     ...triggerIndexLines(o),
