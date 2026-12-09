@@ -86,8 +86,8 @@ export function scanAbsolutePaths(root, opts) {
 }
 
 /**
- * 多根合并扫描：一次迁移可能同时涉及库根与元数据目录，2 处都要报数。
- * 数值相加、样例合并、任一根截断即视为截断；根不存在时跳过，不报错。
+ * 多根合并扫描：一次迁移有时同时涉及库根与元数据目录，2 处都要报数。
+ * 数值相加，样例合并。任一根截断即视为截断；根不存在时跳过，不报错。
  * @param {string[]} roots 绝对目录
  * @param {object} [opts] 同 scanAbsolutePaths
  * @returns 与 scanAbsolutePaths 同形

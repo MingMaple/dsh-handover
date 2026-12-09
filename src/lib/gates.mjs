@@ -182,7 +182,7 @@ export function renderDocmapCheck(res) {
     out.push('  ' + r.label + '  ' + r.rel + '  ' + (r.exists
       ? r.entries + ' 条  ' + (r.bad.length ? '失效 ' + r.bad.length + ' 条' : '路径全部存在')
       : '未设置（缺 System.md）'));
-    for (const b of r.bad.slice(0, 3)) out.push('        失效：' + b.path + ' —— ' + b.problem);
+    for (const b of r.bad.slice(0, 3)) out.push('        失效：' + b.path + '：' + b.problem);
   }
   out.push('判定：' + (res.missing
     ? res.missing + ' 条路径失效，由该类别在任会话用 ho_docmap(action="registry-write") 更新。'

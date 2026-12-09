@@ -1,4 +1,7 @@
-/** 换任实现 —— 在任会话在用户授权后，自行校验交接、建接任会话并登记在任。经 ho_sessions 的 succeed 动作暴露。 */
+/**
+ * 换任实现：在任会话取得用户授权后，自行校验交接、建接任会话并登记在任。
+ * 对外只经 ho_sessions 的 succeed 动作暴露。
+ */
 import { textOutput } from '../lib/output.mjs';
 import { nameOf } from '../lib/names.mjs';
 import { runSuccession } from '../lib/succession.mjs';

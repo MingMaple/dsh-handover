@@ -366,9 +366,9 @@ window.__ModuleLoader__.load({
         post("register", { path: created, title: "全局" }, 20000)
           .then((r) => {
             if (r && r.ok) setSetupMsg("已注册工作区：" + (r.title || "全局") + "（工作区 ID `" + (r.id || "未知") + "`）。点击「刷新」后可继续。");
-            else { setSetupBad(true); setSetupMsg(((r && r.error) || "注册失败：未返回原因") + (r && r.hint ? "；" + r.hint : "；请稍后重试")); }
+            else { setSetupBad(true); setSetupMsg(((r && r.error) || "注册失败：未返回原因") + (r && r.hint ? "；" + r.hint : "；请重试")); }
           })
-          .catch((e) => { setSetupBad(true); setSetupMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请稍后重试。"); })
+          .catch((e) => { setSetupBad(true); setSetupMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请重试。"); })
           .then(() => setWorking(false));
       }, [created]);
 
@@ -385,7 +385,7 @@ window.__ModuleLoader__.load({
             const parts = [];
             parts.push("文件体系：`" + r.root + "`");
             if (r.workspace) parts.push("工作区：「" + r.workspace.title + "」（`" + r.workspace.path + "`）");
-            else if (r.workspaceError) parts.push("工作区未注册，原因：" + r.workspaceError + "；可稍后重试部署");
+            else if (r.workspaceError) parts.push("工作区未注册，原因：" + r.workspaceError + "；可重试部署");
             if (r.sessionId) parts.push("全局会话：`" + r.sessionId + "`。在左侧「" + (r.workspace ? r.workspace.title : "全局") + "」工作区打开该会话即可开始。");
             else if (r.sessionError) parts.push("全局会话未创建，原因：" + r.sessionError + "；可点击「创建全局会话」补建");
             setCreated(r.root || "");
@@ -406,10 +406,10 @@ window.__ModuleLoader__.load({
               load();
             } else {
               setGlobalBad(true);
-              setGlobalMsg((r && r.error) || "创建失败：未返回原因，请稍后重试。");
+              setGlobalMsg((r && r.error) || "创建失败：未返回原因，请重试。");
             }
           })
-          .catch((e) => { setGlobalBad(true); setGlobalMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请稍后重试。"); })
+          .catch((e) => { setGlobalBad(true); setGlobalMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请重试。"); })
           .then(() => setWorking(false));
       }, [load]);
 
@@ -421,9 +421,9 @@ window.__ModuleLoader__.load({
               if (r.unchanged) setExtraMsg(r.note || "内容未变，已跳过写入。");
               else setExtraMsg((r.chars ? "已保存，共 " + r.chars + " 字符。" : "已清空，不再注册提示段。") + (r.note ? " " + r.note : ""));
             }
-            else { setExtraBad(true); setExtraMsg((r && r.error) || "保存失败：未返回原因，请稍后重试。"); }
+            else { setExtraBad(true); setExtraMsg((r && r.error) || "保存失败：未返回原因，请重试。"); }
           })
-          .catch((e) => { setExtraBad(true); setExtraMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请稍后重试。"); })
+          .catch((e) => { setExtraBad(true); setExtraMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请重试。"); })
           .then(() => setWorking(false));
       }, [extra]);
 
@@ -479,10 +479,10 @@ window.__ModuleLoader__.load({
               load();
             } else {
               setRoleBad(true);
-              setRoleMsg((r && r.error) || "角色设置失败：未返回原因，请稍后重试。");
+              setRoleMsg((r && r.error) || "角色设置失败：未返回原因，请重试。");
             }
           })
-          .catch((e) => { setRoleBad(true); setRoleMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请稍后重试。"); })
+          .catch((e) => { setRoleBad(true); setRoleMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请重试。"); })
           .then(() => setWorking(false));
       }, [load]);
 
@@ -495,7 +495,7 @@ window.__ModuleLoader__.load({
         setMvBusy(true); setMvBad(false); setMvMsg("");
         return rpc(method, payload, ms || 20000)
           .then((v) => v)
-          .catch((e) => { setMvBad(true); setMvMsg("操作未完成：" + String(e && e.message ? e.message : e) + "。请稍后重试。"); throw e; })
+          .catch((e) => { setMvBad(true); setMvMsg("操作未完成：" + String(e && e.message ? e.message : e) + "。请重试。"); throw e; })
           .then((v) => v, () => null)
           .then((v) => { setMvBusy(false); return v; });
       }, []);
@@ -540,7 +540,7 @@ window.__ModuleLoader__.load({
             if (r && r.ok) { setCsMsg("已授权会话 `" + r.sessionId + "`：5 分钟内可完成换任一次，用后失效。"); load(); }
             else setCsMsg("授权未完成：" + ((r && r.error) || "未返回原因") + "。请点击「授权重置」重试。");
           })
-          .catch((e) => setCsMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请稍后重试。"))
+          .catch((e) => setCsMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请重试。"))
           .then(() => setWorking(false));
       }, [csSid, load]);
       const doGrantSid = React.useCallback((sid, kind) => {
@@ -550,7 +550,7 @@ window.__ModuleLoader__.load({
             if (r && r.ok) { setCsMsg("已授权会话 `" + r.sessionId + "`：5 分钟内可完成换任一次，用后失效。"); load(); }
             else setCsMsg("授权未完成：" + ((r && r.error) || "未返回原因") + "。请点击「授权重置」重试。");
           })
-          .catch((e) => setCsMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请稍后重试。"))
+          .catch((e) => setCsMsg("请求未完成：" + (e && e.message ? e.message : String(e)) + "。请重试。"))
           .then(() => setWorking(false));
       }, [load]);
 

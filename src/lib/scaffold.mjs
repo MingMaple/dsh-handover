@@ -17,7 +17,7 @@ function template(name) {
 
 const DEFAULT_ROOT_NAME = '_Workspace';
 
-/** 目录清单（'/' 分隔，落地时换成本机分隔符）。 */
+/** 目录清单（'/' 分隔，写入时换成本机分隔符）。 */
 const DIRS = [
   '_Control_Center/records',
   '_Control_Center/rules',
@@ -189,7 +189,7 @@ export function createGlobalWorkspace(parentInput, opts) {
       ok: false, root, existed,
       created: sc.created, written: sc.written, skipped: sc.skipped,
       missingTemplates: sc.missingTemplates,
-      error: '现象：内置模板缺失，工作区未完整铺开。原因：缺 ' + sc.missingTemplates.join('、')
+      error: '现象：内置模板缺失，工作区未完整建立。原因：缺 ' + sc.missingTemplates.join('、')
         + '。处置：重新安装插件后重试，或按 `_Control_Center` 模板目录手工补齐这些文件。',
     };
   }

@@ -1,4 +1,7 @@
-/** 闸门实现 —— 通用约束条闸门 + 交接文档体检。经 ho_status 的 view="gate" 暴露。 */
+/**
+ * 闸门实现：通用约束条闸门与交接文档体检。
+ * 对外只经 ho_status 的 view="gate" 暴露。
+ */
 import path from 'node:path';
 import { nameOf } from '../lib/names.mjs';
 import fs from 'node:fs';

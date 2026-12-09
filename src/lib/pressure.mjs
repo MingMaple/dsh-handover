@@ -16,7 +16,7 @@ function pickNum(v, dflt) {
   return n === null ? dflt : n;
 }
 
-/** 可用窗口：窗口减预留输出，只用于余量展示，不参与分档；窗口非法或非正时返回 0。 */
+/** 可用窗口：窗口减预留输出，只用于余量展示，不参与分档；窗口取值不合规或非正时返回 0。 */
 export function usableWindow(win, cfg) {
   const w = num(win);
   if (w === null || w <= 0) return 0;
@@ -24,25 +24,28 @@ export function usableWindow(win, cfg) {
   return Math.max(0, Math.round(w - reserved));
 }
 
-/** 分档线：返回 { usable, soft, advise, hard, host }，单位为 token；窗口读不到时返回 null。 */
+/**
+ * 分档线：返回 { win, soft, advise, hard, host }，单位为 token；窗口读不到时返回 null。
+ * win 是未扣预留的纯窗口（分档按纯比例算），与 usableWindow 扣预留的输出不是同一个口径，故不叫 usable。
+ */
 export function bandsFor(cfg, win) {
   const c = cfg || {};
   const w = num(win);
   if (w === null || w <= 0) return null;
   // 3 档直接按当前窗口比例计算；预留输出只影响余量展示，不参与分档。
-  const usable = Math.round(w);
-  let soft = usable * pickNum(c.softRatio, 0.35);
-  let advise = usable * pickNum(c.adviseRatio, 0.5);
-  let hard = usable * pickNum(c.hardRatioCap, 0.65);
+  const pureWin = Math.round(w);
+  let soft = pureWin * pickNum(c.softRatio, 0.35);
+  let advise = pureWin * pickNum(c.adviseRatio, 0.5);
+  let hard = pureWin * pickNum(c.hardRatioCap, 0.65);
   // 取整后校正单调性：配置异常时也不得出现高档位低于低档位。
   soft = Math.max(0, Math.round(soft));
   advise = Math.max(soft, Math.round(advise));
   hard = Math.max(advise, Math.round(hard));
-  const host = Math.max(0, Math.round(pickNum(c.hostSummaryRatio, 0.8) * usable));
-  return { usable, soft, advise, hard, host };
+  const host = Math.max(0, Math.round(pickNum(c.hostSummaryRatio, 0.8) * pureWin));
+  return { win: pureWin, soft, advise, hard, host };
 }
 
-/** 档位判定：返回 { level, ratio, headroom }；used 或窗口非法时 level 为 unknown。 */
+/** 档位判定：返回 { level, ratio, headroom }；used 或窗口取值不合规时 level 为 unknown。 */
 export function judgeLevel(input) {
   const o = input || {};
   const used = num(o.used);
@@ -76,7 +79,7 @@ export function growthOf(history) {
   return Math.round(deltas[1]);
 }
 
-/** 压缩收益：缩减比 (before−after)/before；输入非法或 before 不大于 0 时返回 null。 */
+/** 压缩收益：缩减比 (before−after)/before；输入不合规或 before 不大于 0 时返回 null。 */
 export function roiOf(before, after) {
   const b = num(before);
   const a = num(after);
@@ -97,19 +100,23 @@ export function lowRoiStreakOf(history, floor) {
   return streak;
 }
 
-/** 校准重试上限：宿主投影始终不刷新时放弃记录，不拿滞后读数结算。 */
+/** 校准重试上限：宿主投影始终不刷新时，改用最后一处步骤边界读到的水位结算，不再丢弃采样。 */
 const SETTLE_RETRIES = 8;
 
 /**
  * 压缩后读数校准（D-171）：压缩返回瞬间的测量是中间态，改由下一个步骤边界用宿主投影水位补写。
  * 宿主投影按请求结算：压缩刚返回时读到的仍是压缩前的水位；
  * 因此读数不足遮蔽量一半时视为未刷新，保留 pendingAfter 待下一处步骤边界重读。
- * 重试 SETTLE_RETRIES 次仍不刷新则放弃记录，不拿滞后读数结算。
- * 待校准记录只消费一次：读数不可用或重试超限时清空记录，不填假数，也不追加 roiHistory。
+ * 重试 SETTLE_RETRIES 次仍不降则以最后读数结算并标 settledFrom（'stale-last-reading'）：
+ * 收益可能为负，照样写入 roiHistory 与 lowRoiStreak，避免低收益换任建议永不触发。
+ * 待校准记录只消费一次；读数不可用（非正数/非有限数）时清空记录，不填假数，也不追加 roiHistory。
+ * 正常结算路径不出现 settledFrom 字段（口径与本次修复前逐字段一致），兜底路径才带该字段；
+ * 兜底结算同一会话只在首次带 noted:true，提示文本由调用方按该标记决定是否提示一次。
  * @param {object} st 会话状态
  * @param {number|null} used 宿主投影水位
  * @param {number} floor 收益下限
- * @returns {{consumed:boolean, measured:boolean, roi:number|null, streak:number, retained?:boolean}}
+ * @returns {{consumed:boolean, measured:boolean, roi:number|null, streak:number,
+ *   retained?:boolean, settledFrom?:string, noted?:boolean}}
  */
 export function settlePendingAfter(st, used, floor) {
   const state = st && typeof st === 'object' ? st : {};
@@ -129,8 +136,20 @@ export function settlePendingAfter(st, used, floor) {
   if (stale) {
     const retries = (Number(pending.retries) || 0) + 1;
     if (retries > SETTLE_RETRIES) {
+      // 兜底结算：以最后一处步骤边界读到的 after 为准，收益可为负；只提示一次。
       delete state.pendingAfter;
-      return { consumed: true, measured: false, roi: null, streak };
+      const noted = state.settleFallbackNoted !== true;
+      if (noted) state.settleFallbackNoted = true;
+      const roi = roiOf(before, after);
+      state.tokensAfter = after;
+      state.roi = roi;
+      if (roi !== null) {
+        state.roiHistory = (Array.isArray(state.roiHistory) ? state.roiHistory : []).concat([roi]).slice(-3);
+      }
+      state.lowRoiStreak = lowRoiStreakOf(state.roiHistory, floor);
+      return {
+        consumed: true, measured: true, roi, streak: state.lowRoiStreak, settledFrom: 'stale-last-reading', noted,
+      };
     }
     pending.retries = retries;
     return { consumed: false, measured: false, roi: null, streak, retained: true };
@@ -146,7 +165,7 @@ export function settlePendingAfter(st, used, floor) {
   return { consumed: true, measured: true, roi, streak: state.lowRoiStreak };
 }
 
-/** 把投影缓存里的水位读法规整成 { used, win }：非法值一律 null，窗口不大于 0 视为读不到。 */
+/** 把投影缓存里的水位读法规整成 { used, win }：不合规的值一律 null，窗口不大于 0 视为读不到。 */
 export function normWater(self) {
   const s = self || {};
   const used = typeof s.used === 'number' && Number.isFinite(s.used) ? s.used : null;

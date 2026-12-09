@@ -147,6 +147,8 @@ eq('可用窗口不为负', usableWindow(10000, pCfg), 0);
 const b200 = bandsFor(pCfg, 200000);
 eq('200K 窗三档按窗口 35/50/65%', [b200.soft, b200.advise, b200.hard], [70000, 100000, 130000]);
 eq('200K 窗宿主线', b200.host, 160000);
+eq('分档返回字段名为 win（未扣预留的纯窗口）', b200.win, 200000);
+check('分档不再返回 usable 同名字段', b200.usable === undefined);
 check('预留输出不参与分档', bandsFor(Object.assign({}, pCfg, { reservedOutput: 50000 }), 200000).hard === 130000);
 const b1m = bandsFor(pCfg, 1000000);
 eq('1M 窗三档按窗口 35/50/65%', [b1m.soft, b1m.advise, b1m.hard], [350000, 500000, 650000]);
@@ -243,12 +245,18 @@ eq('最近一次达标归零', lowRoiStreakOf([0.20, 0.25, 0.40], 0.30), 0);
   eq('刷新后收益达标清零连击', fresh.streak, 0);
 }
 {
-  // 宿主始终不刷新：重试到上限后放弃记录，不拿滞后读数写假收益。
+  // 宿主始终不刷新：重试到上限后不再丢采样，以最后读数结算并标来源；同一会话只提示一次。
   const st = { tokensAfter: null, pendingAfter: { before: 100000, shadowed: 60000, retries: 8 } };
   const r = settlePendingAfter(st, 99990, 0.30);
-  eq('重试超限后放弃校准', r.measured, false);
-  eq('放弃后不写读数', st.tokensAfter, null);
-  eq('放弃后清掉待校准', st.pendingAfter, undefined);
+  eq('重试超限后仍按最后读数结算', r.measured, true);
+  eq('结算来源标记为末次读数', r.settledFrom, 'stale-last-reading');
+  eq('末次读数写入水位', st.tokensAfter, 99990);
+  eq('末次读数记入收益历史', st.roiHistory.length, 1);
+  eq('低收益连击据末次读数更新', r.streak, 1);
+  eq('兜底结算首轮带提示标记', r.noted, true);
+  eq('兜底结算清掉待校准', st.pendingAfter, undefined);
+  st.pendingAfter = { before: 100000, shadowed: 60000, retries: 8 };
+  eq('同一会话不重复提示', settlePendingAfter(st, 99990, 0.30).noted, false);
 }
 
 const indexSrc = fs.readFileSync(new URL('./index.mjs', import.meta.url), 'utf8');
@@ -557,43 +565,44 @@ eq('未闭合锁优先', D({ used: 190000, lockState: 'open' }).action, 'blocked
 eq('强制线强制', D({ used: 121550 }).action, 'force');
 eq('建议线只提示', D({ used: 93500 }).action, 'notify');
 eq('整理线只提示', D({ used: 65450 }).action, 'notify');
-eq('微快照事件给快照建议', D({ used: 1000, snapshot: { needed: true, reasons: ['x'] } }).action, 'snapshot');
+check('无事件级快照分支', !/action: 'snapshot'/.test(fs.readFileSync(new URL('./lib/triggers.mjs', import.meta.url), 'utf8')));
 eq('平静时继续', D({ used: 1000 }).action, 'continue');
 eq('水位未知', D({ used: null }).action, 'unknown');
 
 /* ---------------- 注入文本 ---------------- */
 
-eq('整理线提示文案', tierPromptText('soft', prof), '上下文 92K/200K（46%）。3 档 70K/100K/130K。已过整理线，可择机压缩。请将当前任务做到合适断点处后进行上下文压缩流程。按胶囊标准写：目标、已定方案、下一步、易错点、必须遵守的约束原文、需要保留的原文位置。再调用 ho_handover(action="compact", capsule=…)。可压：边界已到；缓压：推导未落盘或有错在追。');
+eq('整理线提示文案', tierPromptText('soft', prof), '上下文 92K/200K（46%）。3 档 70K/100K/130K。已过整理线，可择机压缩。压缩前把当前任务做到合适断点。胶囊按标准写 6 项：目标、已定方案、下一步、易错点、需遵守的约束原文、需保留的原文位置。随后调用 ho_handover(action="compact", capsule=…)。可压：边界已到；缓压：推导未落盘或有错在追。');
 check('建议线提示写尽快', /尽快/.test(tierPromptText('advise', prof)), tierPromptText('advise', prof));
 eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K（46%），已到强制线 130K。插件将立即执行压缩。');
-// 三类到线文案都写「请将当前任务做到合适断点处后进行…」：压缩两档接压缩流程，次数满接换任流程。
+// 三类到线文案都要求先到断点：压缩两档写「压缩前」，次数满写「换任前」。
 {
-  const breakpointLine = /请将当前任务做到合适断点处后进行上下文压缩流程/;
-  const breakpointHead = /请将当前任务做到合适断点处后进行/;
-  check('整理线文案含断点句', breakpointLine.test(tierPromptText('soft', prof)));
-  check('建议线文案含断点句', breakpointLine.test(tierPromptText('advise', prof)));
-  check('次数已满且到线文案含断点句', breakpointHead.test(successionBlockText(4, 4, dflt)), successionBlockText(4, 4, dflt));
-  check('次数已满且到线接换任流程', /合适断点处后进行换任流程/.test(successionBlockText(4, 4, dflt)), successionBlockText(4, 4, dflt));
-  check('强制线文案不写断点句', !breakpointHead.test(hardPromptText(prof)), hardPromptText(prof));
-  check('硬顶文案改用命令式', /必须立即把断点设在当前工作附近/.test(successionCeilingText(6, 6)), successionCeilingText(6, 6));
-  check('低收益文案改用命令式', /你必须尽快把断点设在当前工作附近/.test(roiAdviceText(0.05, 0.12, 2)), roiAdviceText(0.05, 0.12, 2));
+  const breakpointCompress = /压缩前把当前任务做到合适断点/;
+  const breakpointRotate = /换任前先把当前任务做到合适断点/;
+  check('整理线文案含断点句', breakpointCompress.test(tierPromptText('soft', prof)));
+  check('建议线文案含断点句', breakpointCompress.test(tierPromptText('advise', prof)));
+  check('次数已满且到线文案含断点句', breakpointRotate.test(successionBlockText(4, 4, dflt)), successionBlockText(4, 4, dflt));
+  check('次数已满且到线接换任流程', breakpointRotate.test(successionBlockText(4, 4, dflt)) && /ho_handover\(action="rotate"/.test(successionBlockText(4, 4, dflt)), successionBlockText(4, 4, dflt));
+  check('强制线文案不写断点句', !/合适断点/.test(hardPromptText(prof)), hardPromptText(prof));
+  check('硬顶文案改用命令式', /应立即在当前工作处设断点/.test(successionCeilingText(6, 6)), successionCeilingText(6, 6));
+  check('低收益文案改用命令式', /应立即在当前工作处设断点/.test(roiAdviceText(0.05, 0.12, 2)) && /办理换任/.test(roiAdviceText(0.05, 0.12, 2)), roiAdviceText(0.05, 0.12, 2));
 }
 // 刚压满次数：不写断点句，改为预告下次到线执行换任流程。
 {
   const t = successionPromptText(4, 4, dflt);
-  check('刚压满不写断点句', !/请将当前任务做到合适断点处后进行上下文压缩流程/.test(t), t);
-  check('刚压满预告换任流程', /下次到线将不再压缩，而是执行换任流程/.test(t), t);
+  check('刚压满不写断点句', !/压缩前把当前任务做到合适断点/.test(t), t);
+  check('刚压满预告换任流程', /下次到线改为执行换任流程/.test(t), t);
 }
-// 设置页话术示例：语气词只出现在带 [@example] 的行，豁免不扩散到其他行。
+// 设置页话术示例按书面语写：正文与示例行都不出现口语语气词。
+// `[@example]` 的口语豁免见 style-gate 头注释；示例改书面语后该豁免暂无使用者，保留机制不动。
 {
   const guideAbs = fileURLToPath(new URL('./lib/guide.mjs', import.meta.url));
   const lines = fs.readFileSync(guideAbs, 'utf8').split(/\r?\n/);
   const toneRe = /[吧呢啦]/;
   const marked = lines.filter((l) => l.indexOf('[@example]') !== -1);
-  const stray = lines.filter((l) => toneRe.test(l) && l.indexOf('[@example]') === -1);
+  const anyTone = lines.filter((l) => toneRe.test(l));
   check('示例标记行不少于 1 行', marked.length >= 1, String(marked.length));
-  check('语气词只出现在标记行', stray.length === 0, stray.join(' | '));
-  check('标记行都带语气词', marked.every((l) => toneRe.test(l)), marked.filter((l) => !toneRe.test(l)).join(' | '));
+  check('全文不出现口语语气词', anyTone.length === 0, anyTone.join(' | '));
+  check('示例行按书面语写', marked.every((l) => !toneRe.test(l)), marked.filter((l) => toneRe.test(l)).join(' | '));
   check('标记只标在示例行', marked.every((l) => l.indexOf('say:') !== -1), marked.filter((l) => l.indexOf('say:') === -1).join(' | '));
 }
 // 待确认迁移：提示段写明首轮询问，未点唤醒也会问；无待确认时不出现该行。
@@ -615,6 +624,21 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
   const text = manualFor(forkInfo, { ws: 'E:/x', cfg: dflt, system: '', consents: [], guard: true });
   check('分叉：提示段写明并行分叉', /并行分叉/.test(text), text.slice(0, 500));
   check('分叉：提示段写明交接只读', /交接只读/.test(text) && /也不改在任登记/.test(text), text.slice(0, 600));
+  // L-2：注入段不写规范版本号，指针指向文件本身。
+  const manualSrc = fs.readFileSync(new URL('./lib/manual.mjs', import.meta.url), 'utf8');
+  check('注入段不写规范版本号', !/v\d+\.\d+\.\d+/.test(manualSrc), (manualSrc.match(/v\d+\.\d+\.\d+/) || [''])[0]);
+  check('规范指针指向文件当前版本', /条款与判据以该文件当前版本为准/.test(manualSrc));
+  // L-4：分叉禁写交接及其原因必须在四份机制文档里载明。
+  const forkDocs = {
+    '机制说明': '../docs/mechanics.md',
+    '配置参考': '../docs/reference.md',
+    '使用说明': '../docs/usage.md',
+    '运行手册': './templates/Runtime_Manual.md',
+  };
+  for (const [label, rel] of Object.entries(forkDocs)) {
+    const doc = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    check('文档载明分叉禁写：' + label, /分叉/.test(doc) && /在任/.test(doc) && /共用一份交接|互相覆盖/.test(doc));
+  }
   const plainInfo = { role: 'project', project: '演示', task: '', layout: 'project', layoutName: '演示', source: 'store', sessionId: 'session-g' };
   check('非分叉：提示段无并行分叉行', !/并行分叉/.test(manualFor(plainInfo, { ws: 'E:/x', cfg: dflt, system: '', consents: [], guard: true })));
   const forkStore = { version: 1, sessions: { 'session-f': { role: 'project', project: '演示', task: '', source: 'fork' } } };
@@ -637,23 +661,23 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
     const cnt = (k) => text.split(k).length - 1;
     check(roleName + '：提示段含硬性重读条款且只出现一次', cnt('硬性重读') === 1, text.slice(-900));
     check(roleName + '：条款覆盖压缩后与换任接续后', /上下文被压缩后，以及换任接续后/.test(text));
-    check(roleName + '：条款要求按原索引重新读取正文', /按原索引重新读取正文后再执行/.test(text));
+    check(roleName + '：条款要求按原索引重新读取正文', /按原索引重读正文/.test(text));
     check(roleName + '：条款点名 rules-read 的文档与节', /ho_docmap\(action="rules-read", doc=…, section=…\) 的文档与节/.test(text));
     check(roleName + '：条款点名任务库 rules 与 templates', /任务库 rules\/ 与 templates\/ 内的规范/.test(text));
-    check(roleName + '：条款点名提示段内的按需取用指针', /本节各条指针所指向的正文/.test(text));
-    check(roleName + '：条款禁止凭记忆、摘要与胶囊代行', /不得凭压缩前的记忆执行/.test(text) && /不得以摘要或胶囊代行正文/.test(text));
-    check(roleName + '：条款禁止以已读过为由跳过', /不得以「已读过」「内容已知」为由跳过重读/.test(text));
+    check(roleName + '：条款点名提示段内的按需取用指针', /各条指针指向的正文/.test(text));
+    check(roleName + '：条款禁止凭记忆、摘要与胶囊代行', /不得据它执行/.test(text) && /不得以摘要或胶囊代行正文/.test(text));
+    check(roleName + '：条款禁止以已读过为由跳过', /不得以「已读过」为由跳过重读/.test(text));
     check(roleName + '：条款落在「六、按需取用」节内', text.indexOf('六、按需取用') < text.indexOf('硬性重读'), text.slice(text.indexOf('六、按需取用'), text.indexOf('六、按需取用') + 120));
   }
   const manualRule = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'templates', 'Runtime_Manual.md'), 'utf8');
   check('运行时手册写明硬性重读一节', /### 1\.1 硬性重读/.test(manualRule));
   check('运行时手册与提示段同一口径：压缩后与换任接续后', /上下文被压缩后，以及换任接续后/.test(manualRule));
-  check('运行时手册与提示段同一口径：按原索引重新读取正文', /按原索引重新读取正文后再执行/.test(manualRule));
-  check('运行时手册与提示段同一口径：3 类索引机制', /rules-read[\s\S]*rules\/` 与 `templates\//.test(manualRule) && /按需取用」各条指针/.test(manualRule));
-  check('运行时手册与提示段同一口径：不得凭记忆、摘要与胶囊代行', /不得凭压缩前的记忆执行/.test(manualRule) && /不得以摘要或胶囊代行正文/.test(manualRule));
+  check('运行时手册与提示段同一口径：按原索引重新读取正文', /按原索引重读正文/.test(manualRule));
+  check('运行时手册与提示段同一口径：3 类索引机制', /rules-read[\s\S]*rules\/` 与 `templates\//.test(manualRule) && /各条指针指向的正文/.test(manualRule));
+  check('运行时手册与提示段同一口径：不得凭记忆、摘要与胶囊代行', /不得据压缩前的记忆执行/.test(manualRule) && /不得以摘要或胶囊代行正文/.test(manualRule));
 }
 check('rubric 不超过 220 字', rubricText().length <= 220, String(rubricText().length));
-check('rubric 含 fire 四条', /子任务闭环/.test(rubricText()) && /即将切换阶段/.test(rubricText())
+check('rubric 含 fire 四条', /子任务完成/.test(rubricText()) && /即将切换阶段/.test(rubricText())
   && /噪声不少于 30%/.test(rubricText()) && /余量低于预计下一阶段增量/.test(rubricText()));
 check('rubric 含 suppress 四条', /多步推导未落盘/.test(rubricText()) && /未解决的错误/.test(rubricText())
   && /上一条工具结果尚未消费/.test(rubricText()) && /距上次压缩不足 3 轮/.test(rubricText()));
@@ -790,6 +814,33 @@ const longCapsule = renderCapsule({
 });
 check('超长胶囊不裁剪', longCapsule.split(longExcerpt).length - 1 === 2 && longCapsule.length > CAPSULE_RENDER_MAX_CHARS, String(longCapsule.length));
 check('胶囊保留约束', longCapsule.indexOf('不要修改配置文件') !== -1);
+
+// M-1：机制兜底按渲染上限裁剪，优先级为约束逐条原文在前，末尾写明省略条数。
+{
+  const meta = {};
+  const capped = renderCapsule(Object.assign({
+    anchor: { goal: '目标', constraints: ['不要修改配置文件', '不得联网'] },
+    excerpts: Array.from({ length: 6 }, () => longExcerpt),
+    anchorPath: 'E:/sessions/s1/dsh-handover/anchor.md',
+    before: 100000, after: 45000, shadow: 55000, count: 1, max: 4,
+    limit: CAPSULE_RENDER_MAX_CHARS,
+  }), meta);
+  check('机制兜底裁到上限内', capped.length <= CAPSULE_RENDER_MAX_CHARS, String(capped.length));
+  check('裁剪后约束逐条全在', capped.indexOf('不要修改配置文件') !== -1 && capped.indexOf('不得联网') !== -1);
+  check('裁剪回执标记', meta.trimmed === true && meta.rawChars > CAPSULE_RENDER_MAX_CHARS && meta.omitted > 0, JSON.stringify(meta));
+  check('裁剪写明省略条数', /（已省略 \d+ 条摘录句，约束 2 条全保留）/.test(capped), capped.slice(-90));
+}
+// H-1：锚点丢弃在胶囊尾行留回执，且不被裁剪说明挤掉末行位置。
+{
+  const droppedCapsule = renderCapsule({
+    anchor: { goal: '目标', constraints: ['约束一', '约束二'] },
+    excerpts: ['下一步：补回滚分支'],
+    anchorPath: 'E:/a.md',
+    cfg: { constraintMax: 8 },
+    dropped: { constraints: 1, facts: 0, decisions: 0 },
+  });
+  check('胶囊尾行报丢弃约束数', /已丢弃 1 条约束（上限 8 条，原文不保留）$/.test(droppedCapsule), droppedCapsule.slice(-60));
+}
 
 const kwEvents = [];
 function kw(seq, turn, text, source) {
@@ -1084,6 +1135,24 @@ for (let i = 0; i < 10; i++) {
 eq('微快照只保留最近 8 份', listSnapshots(sidKeep).count, 8);
 fs.rmSync(keepSess, { recursive: true, force: true });
 
+// L-3：同一秒写 10 份时按完整时间戳排序，保新删旧（字典序会把 _10 排到 _2 前面）。
+const sidSame = 'session-snap-same-second-selftest';
+const sameSess = path.join(tmpHome, '.dsh', 'sessions', 'slug', sidSame);
+fs.mkdirSync(sameSess, { recursive: true });
+fs.writeFileSync(path.join(sameSess, 'session.v4.jsonl.zstd'), '');
+for (let i = 0; i < 10; i += 1) {
+  writeSnapshot({
+    sid: sidSame, goal: '目标', facts: ['事实'], pending: ['未决'], next: '下一步',
+    pointers: ['E:/x'], moment: '2026-11-17 10:00 +0800', atMs: 1794700000500,
+  });
+}
+const sameNames = fs.readdirSync(path.join(sameSess, 'dsh-handover')).filter((n) => /^micro_/.test(n));
+eq('同秒 10 份只留 8 份', sameNames.length, 8);
+check('同秒保新：第 10 份仍在', sameNames.some((n) => /_10\.md$/.test(n)), sameNames.join(','));
+check('同秒删旧：第 1 份与第 2 份已删', !sameNames.some((n) => /_500\.md$/.test(n)) && !sameNames.some((n) => /_2\.md$/.test(n)), sameNames.join(','));
+eq('同秒最近一份为第 10 份', listSnapshots(sidSame).latest, sameNames.sort().find((n) => /_10\.md$/.test(n)));
+fs.rmSync(sameSess, { recursive: true, force: true });
+
 /* ---------------- 锚点合并 ---------------- */
 
 const anchorSid = 'session-anchor-selftest';
@@ -1120,6 +1189,33 @@ check('约束仍可在正文找到', readAnchor(trimSid).text.indexOf(trimConstr
 check('事实全部保留', a4.sections.facts.length === 1, JSON.stringify(a4.sections.facts.map((x) => x.length)));
 check('未完成全部保留', a4.sections.pending.length === 1);
 check('锚点超预算已标记', a4.overBudget === true);
+
+// H-1：约束超上限要计数回执，事实与决策各按 12 条计，重复项不算丢弃。
+const dropSid = 'session-anchor-drop-selftest';
+const dropDir = path.join(tmpHome, '.dsh', 'sessions', 'slug', dropSid);
+fs.mkdirSync(dropDir, { recursive: true });
+fs.writeFileSync(path.join(dropDir, 'session.v4.jsonl.zstd'), '');
+const nineConstraints = Array.from({ length: 9 }, (_, i) => '硬约束第' + i + '条');
+const a5 = mergeAnchor(dropSid, { constraints: nineConstraints }, { constraintMax: 8 });
+eq('约束超上限只留 8 条', a5.sections.constraints.length, 8);
+eq('约束丢弃计数', a5.dropped.constraints, 1);
+eq('事实与决策无丢弃', [a5.dropped.facts, a5.dropped.decisions], [0, 0]);
+const a6 = mergeAnchor(dropSid, { constraints: ['硬约束第8条', '硬约束第8条'] }, { constraintMax: 8 });
+eq('同一被挡项只计一次', a6.dropped.constraints, 1);
+
+// L-5：备份按代数轮转，连续写 4 次留最近 3 代。
+const bakSid = 'session-anchor-bak-selftest';
+const bakDir = path.join(tmpHome, '.dsh', 'sessions', 'slug', bakSid);
+fs.mkdirSync(bakDir, { recursive: true });
+fs.writeFileSync(path.join(bakDir, 'session.v4.jsonl.zstd'), '');
+const bakFile = path.join(bakDir, 'dsh-handover', 'anchor.md');
+for (let i = 1; i <= 4; i += 1) mergeAnchor(bakSid, { goal: '第' + i + '代目标' });
+for (const gen of ['', '.2', '.3']) {
+  check('备份第 ' + (gen || '1') + ' 代存在', fs.existsSync(bakFile + '.bak' + gen));
+}
+check('备份一代为上一版正文', fs.readFileSync(bakFile + '.bak', 'utf8').indexOf('第3代目标') !== -1);
+check('备份二代为上两版正文', fs.readFileSync(bakFile + '.bak.2', 'utf8').indexOf('第2代目标') !== -1);
+check('备份三代为最早一版正文', fs.readFileSync(bakFile + '.bak.3', 'utf8').indexOf('第1代目标') !== -1);
 
 process.env.USERPROFILE = homeBak.u || '';
 process.env.HOME = homeBak.h || '';
@@ -1821,9 +1917,38 @@ eq('胶囊渲染参考上限 4600', CAPSULE_RENDER_MAX_CHARS, 4600);
     }),
   };
   const r = await pmHandoverTool(compactEnv).execute({ action: 'compact', capsule: '目标：边界' }, exec);
-  check('compact 渲染超 4600 字只报告',
-    r.text.indexOf('4601 字') !== -1 && r.text.indexOf('超过渲染后参考上限 4600') !== -1
-    && /仅报告，正文未裁/.test(r.text), r.text);
+  check('compact 助手胶囊超 4600 字如实回告不裁剪',
+    r.text.indexOf('4601 字') !== -1 && r.text.indexOf('超渲染上限 4600') !== -1
+    && /助手胶囊不裁剪，正文原样注入/.test(r.text), r.text);
+}
+{
+  // M-1：机制兜底被裁剪时，回执要报原长、省略条数，并写明约束全保留。
+  const compactEnv = {
+    cfg: { capsuleMaxChars: 4600, anchorMaxTokens: 1500 },
+    assistantCompact: async (execArg, opts) => ({
+      ok: true,
+      status: 'ok',
+      tokensBefore: 100000,
+      tokensAfter: 45000,
+      roi: 0.55,
+      anchorPath: 'E:/a.md',
+      anchorTokens: 10,
+      anchorOverBudget: false,
+      capsuleChars: 4550,
+      capsuleRawChars: 7200,
+      capsuleTrimmed: true,
+      capsuleOmitted: 6,
+      capsuleSource: 'mechanism',
+      capsuleOverBudget: true,
+      remaining: 3,
+      mode: opts.mode,
+    }),
+  };
+  const r = await pmHandoverTool(compactEnv).execute({ action: 'compact', capsule: '目标：机制' }, exec);
+  check('compact 机制胶囊裁剪后回执',
+    r.text.indexOf('胶囊原长 7200 字') !== -1 && r.text.indexOf('已按优先级裁剪并省略 6 条摘录句，约束全部保留') !== -1,
+    r.text);
+  check('compact 裁剪回执不再说正文未裁', r.text.indexOf('正文未裁') === -1, r.text);
 }
 
 /* ---------------- 换任 rotate：留痕、归档与承接项 ---------------- */
@@ -1892,6 +2017,15 @@ check('硬闸：newAt 早于归档拒绝', gateWith({ flow: { newAt: 3000 }, han
 check('硬闸：结构不合格拒绝', gateWith({ lint: { verdict: '不合格', reasons: ['缺一节'] } }).ok === false);
 check('硬闸：压缩锁未闭合拒绝', gateWith({ lock: 'open' }).ok === false);
 check('硬闸：未闭合工具调用超限拒绝', gateWith({ openToolCalls: 2 }).ok === false);
+{
+  // M-3：读数缺失仍放行（不误拦主动换任），但必须带告警并写进闸门行。
+  const missing = gateWith({ openToolCalls: undefined });
+  check('硬闸：读数缺失仍放行', missing.ok === true, JSON.stringify(missing.lines));
+  check('硬闸：读数缺失带告警字段', missing.warn.indexOf('切换时未取到未闭合调用数') !== -1, JSON.stringify(missing.warn));
+  check('硬闸：读数缺失行写明按放行', /读数缺失，按放行/.test(missing.lines.join(String.fromCharCode(10))), missing.lines.join(String.fromCharCode(10)));
+  const known = gateWith({ openToolCalls: 0 });
+  check('硬闸：读数正常无告警', known.warn.length === 0 && /（0 个）/.test(known.lines.join(String.fromCharCode(10))), JSON.stringify(known.warn));
+}
 
 /* ---------------- 召回视图：关键词、结构过滤、around 与空结果 ---------------- */
 

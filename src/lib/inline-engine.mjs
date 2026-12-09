@@ -154,6 +154,9 @@ export function createInlineEngine(runtime) {
     }
     st.pendingMessages = Array.isArray(st.pendingMessages) ? st.pendingMessages : [];
     const excerpts = Array.isArray(e.excerpts) ? e.excerpts : [];
+    const capsuleLimit = CAPSULE_RENDER_MAX_CHARS;
+    // 机制兜底按渲染上限裁剪，助手胶囊不裁（正文上限由 compact 入口拒绝）。
+    const capsuleMeta = {};
     const capsuleText = renderCapsule({
       source: capsuleSource,
       body: capsuleSource === 'assistant' ? capsuleBody : '',
@@ -167,12 +170,19 @@ export function createInlineEngine(runtime) {
       max,
       missing,
       cfg,
-    });
+      limit: capsuleLimit,
+      dropped: e.dropped || null,
+    }, capsuleMeta);
     const capsuleChars = capsuleText.length;
-    const capsuleLimit = CAPSULE_RENDER_MAX_CHARS;
-    const capsuleOver = capsuleChars > capsuleLimit;
-    if (capsuleOver) {
-      noteInline('capsule over render budget ' + sid + ' chars=' + capsuleChars + ' limit=' + capsuleLimit);
+    const capsuleRawChars = Number.isFinite(capsuleMeta.rawChars) ? capsuleMeta.rawChars : capsuleChars;
+    const capsuleTrimmed = capsuleMeta.trimmed === true;
+    const capsuleOmitted = Number.isFinite(capsuleMeta.omitted) ? capsuleMeta.omitted : 0;
+    const capsuleOver = capsuleRawChars > capsuleLimit;
+    if (capsuleTrimmed) {
+      noteInline('capsule trimmed ' + sid + ' raw=' + capsuleRawChars
+        + ' final=' + capsuleChars + ' omitted=' + capsuleOmitted);
+    } else if (capsuleOver) {
+      noteInline('capsule over render budget ' + sid + ' chars=' + capsuleRawChars + ' limit=' + capsuleLimit);
     }
     st.pendingMessages.push({ kind: 'post-compact', text: capsuleText });
     const prompted = Number(st.succession && st.succession.promptedCount) || 0;
@@ -182,7 +192,10 @@ export function createInlineEngine(runtime) {
       noteInline('换任提示 ' + sid + ' 计数 ' + st.compactions + '/' + max);
     }
     saveState(sid, st);
-    return { st, capsuleChars, capsuleOver, capsuleSource, capsuleBodyChars: capsuleBody.length };
+    return {
+      st, capsuleChars, capsuleRawChars, capsuleTrimmed, capsuleOmitted, capsuleOver,
+      capsuleSource, capsuleBodyChars: capsuleBody.length,
+    };
   }
 
   /**
@@ -207,6 +220,11 @@ export function createInlineEngine(runtime) {
       + ' tokensAfter=' + st.tokensAfter
       + ' roi=' + (r.roi === null ? '?' : r.roi.toFixed(3))
       + ' streak=' + r.streak);
+    // 兜底结算只提示一次：读数始终不降时仍记账，避免低收益换任建议永不触发。
+    if (r.settledFrom === 'stale-last-reading' && r.noted === true) {
+      noteInline('inline compact settled from last reading ' + sid
+        + ' roi=' + (r.roi === null ? '?' : r.roi.toFixed(3)));
+    }
     if (r.roi !== null && r.streak >= 2) {
       st.pendingMessages = Array.isArray(st.pendingMessages) ? st.pendingMessages : [];
       st.pendingMessages.push({ kind: 'succession-advice', text: roiAdviceText(r.roi, floor, r.streak) });
@@ -235,6 +253,7 @@ export function createInlineEngine(runtime) {
           anchorPath: anchor.path,
           excerpts,
           source: 'mechanism',
+          dropped: anchor.dropped || null,
         });
         return r;
       }
@@ -439,7 +458,7 @@ export function createInlineEngine(runtime) {
       saveState(sid, st);
       return out;
     }
-    // 强制线唯一校验未闭合工具调用：>1 个（或取不到）说明切点落在工具调用中间，跳过并留痕。
+    // 强制线唯一校验未闭合工具调用：>1 个（或取不到）说明切点位于工具调用中间，跳过并留痕。
     // 非强制线（助手入口）不再校验，避免把「表面未同步」误判成拒绝。
     const open = openToolCalls(agent.session);
     if (!Number.isFinite(open) || open > 1) {
@@ -541,6 +560,7 @@ export function createInlineEngine(runtime) {
           anchorPath: anchor.path,
           source: 'assistant',
           capsuleBody: capsule,
+          dropped: anchor.dropped || null,
         });
         const after = readState(sid) || {};
         const max = Number(cfg.maxCompactionsPerSession) || 4;
@@ -554,6 +574,9 @@ export function createInlineEngine(runtime) {
           anchorTokens: anchor.tokens || 0,
           anchorOverBudget: anchor.overBudget === true,
           capsuleChars: compacted.capsuleChars,
+          capsuleRawChars: compacted.capsuleRawChars,
+          capsuleTrimmed: compacted.capsuleTrimmed === true,
+          capsuleOmitted: compacted.capsuleOmitted,
           capsuleBodyChars: compacted.capsuleBodyChars,
           capsuleSource: compacted.capsuleSource,
           capsuleOverBudget: compacted.capsuleOver,

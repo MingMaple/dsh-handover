@@ -54,6 +54,7 @@ export function pressureLineText(profile) {
 
 /**
  * 到线提示：level 取 soft 或 advise。
+ * 2 句只差首句档位，其余共用同一段执行说明，避免 2 处措辞走样。
  * @param {'soft'|'advise'} level
  * @param {{used?:number, win?:number, ratio?:number, bands?:object}} profile 压力画像
  */
@@ -62,10 +63,11 @@ export function tierPromptText(level, profile) {
   const head = '上下文 ' + kText(p.used) + '/' + kText(p.win) + '（' + pct(p.ratio) + '）。';
   const bands = '3 档 ' + bandText(p.bands) + '。';
   const call = level === 'advise'
-    ? '已过建议线，建议尽快择机压缩。请将当前任务做到合适断点处后进行上下文压缩流程。按胶囊标准写：目标、已定方案、下一步、易错点、必须遵守的约束原文、需要保留的原文位置。再调用 ho_handover(action="compact", capsule=…)。'
-    : '已过整理线，可择机压缩。请将当前任务做到合适断点处后进行上下文压缩流程。按胶囊标准写：目标、已定方案、下一步、易错点、必须遵守的约束原文、需要保留的原文位置。再调用 ho_handover(action="compact", capsule=…)。';
+    ? '已过建议线，宜尽快择机压缩。'
+    : '已过整理线，可择机压缩。';
+  const steps = '压缩前把当前任务做到合适断点。胶囊按标准写 6 项：目标、已定方案、下一步、易错点、需遵守的约束原文、需保留的原文位置。随后调用 ho_handover(action="compact", capsule=…)。';
   const summary = '可压：边界已到；缓压：推导未落盘或有错在追。';
-  return head + bands + call + summary;
+  return head + bands + call + steps + summary;
 }
 
 /** 强制线提示：在强制压缩之前注入，含实际用量；强制线不要求助手先到断点。 */
@@ -80,7 +82,7 @@ export function hardPromptText(profile) {
 export function rubricText() {
   return [
     '压缩 rubric（可压，满足任一且无缓压）：',
-    '- 子任务闭环：该项完成、计划某节完成、构建或测试通过、提交完成。',
+    '- 子任务完成：该项已完成、计划某节完成、构建或测试通过、提交完成。',
     '- 即将切换阶段：换模块、换文件群、换问题域。',
     '- 噪声不少于 30%，或单条不少于 8K 的工具结果已消费完。',
     '- 余量低于预计下一阶段增量。',
@@ -100,8 +102,7 @@ export function successionPromptText(count, max, cfg) {
   const hardCap = Number(cfg && cfg.maxCompactionsHardCap) || 6;
   return '压缩计数已达 ' + count + '/' + max + '，助手入口与到线提示不再请求压缩。'
     + '强制线仍由插件兜底压缩至 ' + hardCap + ' 次。'
-    + '下次到线将不再压缩，而是执行换任流程：'
-    + 'ho_handover(action="rotate", text=…) 一步完成，'
+    + '下次到线改为执行换任流程：先以 ho_handover(action="rotate", text=…) 一步完成，'
     + '再请用户授权并调用 ho_sessions(action="succeed")'
     + '（授权方式：聊天框发送 /allow-reset，或在设置页点击「授权重置」）。';
 }
@@ -111,16 +112,15 @@ export function successionBlockText(count, max, cfg) {
   const hardCap = Number(cfg && cfg.maxCompactionsHardCap) || 6;
   return '上下文已达分档线，压缩计数 ' + count + '/' + max + '：助手入口与提示不再请求压缩，'
     + '强制线仍兜底至 ' + hardCap + ' 次。'
-    + '请将当前任务做到合适断点处后进行换任流程：'
-    + 'ho_handover(action="rotate", text=…) 一步完成，'
+    + '换任前先把当前任务做到合适断点：以 ho_handover(action="rotate", text=…) 一步完成，'
     + '再请用户授权并调用 ho_sessions(action="succeed")（授权方式同上）。';
 }
 
 /** 到线文本：压缩计数达硬上限后注入，此后不再压缩；命令式，措辞最重。 */
 export function successionCeilingText(count, hardCap) {
   return '压缩计数已达硬上限 ' + count + '/' + hardCap + '，此后不再压缩，强制线也不再兜底。'
-    + '你必须立即把断点设在当前工作附近，尽快办理换任：'
-    + 'ho_handover(action="rotate", text=…) 一步完成，'
+    + '应立即在当前工作处设断点，尽快办理换任：'
+    + '以 ho_handover(action="rotate", text=…) 一步完成，'
     + '再请用户授权并调用 ho_sessions(action="succeed")（授权方式同上）。'
     + '继续推进只会让上下文继续上涨，且无法再压缩。';
 }
@@ -140,5 +140,5 @@ export function rotationNoticeText(holder) {
 /** 收益偏低提示：连续 2 次低于下限时追加，要求立即换任。 */
 export function roiAdviceText(roi, floor, streak) {
   return '连续 ' + streak + ' 次压缩缩减低于 ' + pct(floor) + '（最近 ' + pct(roi) + '）：'
-    + '你必须尽快把断点设在当前工作附近，做到后立即进行换任流程，不要依靠反复压缩维持上下文。';
+    + '应立即在当前工作处设断点并办理换任，不要依靠反复压缩维持上下文。';
 }

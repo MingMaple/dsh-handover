@@ -59,14 +59,16 @@ function auditHandover(file) {
  * ① rotate 留痕；② 新交接写入时刻；③ 归档副本与 sha256；
  * ④ 归档先于新交接；⑤ 交接未被改动；⑥ 结构体检；
  * ⑦ 压缩锁；⑧ 无进行中的压缩；⑨ 无未闭合工具调用。
+ * 第 ⑨ 项取不到未闭合调用数时仍放行（不误拦用户主动换任），但结果带 warn 告警，不得静默通过。
  * @param {{flow?:object, archiveSha256?:string, archiveMtimeMs?:number, handoverMtimeMs?:number,
  *   lint?:object, lock?:string, compactionPending?:boolean, openToolCalls?:number}} input
- * @returns {{ok:boolean, lines:string[]}}
+ * @returns {{ok:boolean, lines:string[], warn:string[]}}
  */
 export function judgeRotateGate(input) {
   const i = input || {};
   const flow = i.flow && typeof i.flow === 'object' ? i.flow : {};
   const lines = [];
+  const warn = [];
   let ok = true;
   const gate = (pass, text) => {
     if (!pass) ok = false;
@@ -91,8 +93,13 @@ export function judgeRotateGate(input) {
   gate(String(i.lock || '') === 'clean', '压缩锁 ' + (i.lock || '未核'));
   gate(i.compactionPending !== true, '无进行中或排队的压缩');
   const calls = i.openToolCalls;
-  gate(!Number.isFinite(calls) || calls <= 1, '无未闭合工具调用（' + (Number.isFinite(calls) ? calls : '未核') + ' 个）');
-  return { ok, lines };
+  const callsKnown = Number.isFinite(calls);
+  // 读数缺失时保留放行，但必须留告警：切点可能落在工具调用中间。
+  if (!callsKnown) warn.push('切换时未取到未闭合调用数');
+  gate(!callsKnown || calls <= 1, callsKnown
+    ? '无未闭合工具调用（' + calls + ' 个）'
+    : '无未闭合工具调用（读数缺失，按放行）');
+  return { ok, lines, warn };
 }
 
 /** 在旧会话的交接末尾追加「换任登记」：先备份到同目录 .bak，再原子写回。 */
@@ -129,7 +136,8 @@ export async function runSuccession(env, exec, opts) {
   const key = lineageKeyOf(kind, project, task);
   if (!key) return reject(kind === 'project' ? '项目名缺失，无法确定类别。' : '任务名缺失，无法确定类别。');
 
-  // 2. 换任硬闸：以 rotate 留痕为准，未通过一律拒绝。
+  // 2. 换任硬闸：以 rotate 留痕为准，未通过一律拒绝。放行但带告警时，告警落日志并写进交接正文。
+  let gateWarn = [];
   if (typeof env.successionGate === 'function') {
     const g = env.successionGate(exec);
     if (!g || g.ok !== true) {
@@ -137,6 +145,12 @@ export async function runSuccession(env, exec, opts) {
         '处置：先调用 rotate 一步完成，再请用户授权并调用 succeed'
           + '（授权方式：发送 /allow-reset，或在设置页点击「授权重置」）。',
       ]).join(NL));
+    }
+    gateWarn = Array.isArray(g.warn) ? g.warn.filter((x) => typeof x === 'string' && x) : [];
+    if (gateWarn.length) {
+      try {
+        if (typeof env.log === 'function') env.log('换任硬闸放行但有告警：' + gateWarn.join('；'));
+      } catch { /* 日志失败不影响换任 */ }
     }
   }
 
@@ -279,6 +293,9 @@ export async function runSuccession(env, exec, opts) {
       '- 会话 id：' + sessionId,
       '- 时刻：' + stampNow(),
       ...(note ? ['- 备注：' + note] : []),
+      ...(gateWarn.length
+        ? ['- 切换时未取到未闭合调用数（硬闸按放行处理，切点可能落在工具调用中间）']
+        : []),
       '- 旧会话停止作业。',
     ]);
     appendNote = '已写入交接末尾（备份 ' + bak + '）';

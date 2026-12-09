@@ -69,7 +69,7 @@ export function judgeHardCap(input) {
 }
 
 /**
- * 档位判定：只看水位落在哪一分档，不处理闸门与去重。
+ * 档位判定：只看水位处于哪一分档，不处理闸门与去重。
  * @param {{used:number|null, win?:number, bands?:object, cfg?:object}} input
  * @returns {{action:'idle'|'notifySoft'|'notifyAdvise'|'force', line:number, reason:string}}
  */
@@ -117,10 +117,11 @@ export function judgeTrigger(input) {
 
 /**
  * 阶段决策：纯函数，供 ho_status 与单测共用。
+ * 快照只在压缩前写微快照，不存在事件级快照触发，故无 snapshot 分支。
  * @param {{used:number|null, win?:number, bands?:object, cfg?:object, lockState?:string,
- *   macro?:{hit:boolean,reasons:string[]}, snapshot?:{needed:boolean,reasons:string[]}}} input
+ *   macro?:{hit:boolean,reasons:string[]}}} input
  * @returns {{action:string, reason:string}}
- *   action 属于 continue | snapshot | notify | force | blocked | unknown
+ *   action 属于 continue | notify | force | blocked | unknown
  */
 export function decidePhase(input) {
   const i = input || {};
@@ -139,10 +140,6 @@ export function decidePhase(input) {
   const tier = judgeTier({ used, win: i.win, bands, cfg });
   if (tier.action === 'notifyAdvise' || tier.action === 'notifySoft') {
     return { action: 'notify', reason: tier.reason + '：提示助手先做到合适断点、按标准写胶囊，再调用压缩，插件不压缩' };
-  }
-  // 当前无调用方传入 snapshot，保留为扩展点：将来若增加事件级快照，在此接入。
-  if (i.snapshot && i.snapshot.needed === true) {
-    return { action: 'snapshot', reason: '微快照事件命中：' + (i.snapshot.reasons || []).join('；') };
   }
   const extra = i.macro && i.macro.hit === true ? '；追加提示理由：' + (i.macro.reasons || []).join('；') : '';
   return { action: 'continue', reason: '未到整理线 ' + kText(tier.line) + '；提前压缩仅在助手判断为安全断点、写完胶囊后调用 ho_handover(action="compact", capsule=…)' + extra };

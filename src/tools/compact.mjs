@@ -71,8 +71,14 @@ export async function assistantCompact(env, exec, args) {
         + numText(Number(env.cfg && env.cfg.anchorMaxTokens) || 1500) + '；内容未裁。');
     }
     if (r.capsuleOverBudget === true) {
-      out.push('胶囊 ' + numText(r.capsuleChars) + ' 字，超过渲染后参考上限 '
-        + CAPSULE_RENDER_MAX_CHARS + '；仅报告，正文未裁。');
+      const raw = numText(r.capsuleRawChars !== undefined ? r.capsuleRawChars : r.capsuleChars);
+      if (r.capsuleTrimmed === true) {
+        out.push('胶囊原长 ' + raw + ' 字，超渲染上限 ' + CAPSULE_RENDER_MAX_CHARS
+          + '，已按优先级裁剪并省略 ' + numText(r.capsuleOmitted) + ' 条摘录句，约束全部保留。');
+      } else {
+        out.push('胶囊原长 ' + raw + ' 字，超渲染上限 ' + CAPSULE_RENDER_MAX_CHARS
+          + '；助手胶囊不裁剪，正文原样注入。');
+      }
     }
     const source = r.capsuleSource === 'mechanism' ? 'mechanism' : 'assistant';
     out.push('胶囊来源：' + (source === 'assistant'

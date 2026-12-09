@@ -179,9 +179,9 @@ export function formatRow(row, askedAs) {
 export function registerHolder(ws, opts) {
   const o = opts || {};
   // 没有工作区根时拒绝登记：空串会拼出相对路径，把 _Control_Center 写进进程目录（D-112）。
-  if (!String(ws || '').trim()) throw new Error('没有工作区根，拒绝写入在任登记表');
+  if (!String(ws || '').trim()) throw new Error('现象：在任登记表未写入。原因：没有工作区根，无法定位登记文件。处置：先确认工作区根后重试。');
   const key = lineageKeyOf(o.kind, o.project, o.task);
-  if (!key) throw new Error('类别名缺失：全局传 kind=global，项目传 project，杂项传 task');
+  if (!key) throw new Error('现象：类别名缺失，登记未写入。原因：在任登记按类别分栏。处置：全局传 kind=global，项目传 project，杂项传 task。');
   const store = loadOffice(ws);
   // 整份替换：一个会话只登记一次。换类别或换名时先清掉其它世系里的同一会话，
   // 否则 office-read 会出现 2 个名字指向同一会话。
@@ -219,7 +219,7 @@ export function registerHolder(ws, opts) {
   if (o.task) lin.task = String(o.task);
   if (o.workspace) lin.workspace = String(o.workspace);
   lin.current = { name: String(o.name || ''), sessionId: String(o.sessionId || ''), since: stampNow(), note: String(o.note || '') };
-  if (!lin.current.name || !lin.current.sessionId) throw new Error('在任登记需要 name 与 sessionId');
+  if (!lin.current.name || !lin.current.sessionId) throw new Error('现象：在任登记未写入。原因：缺 name 或 sessionId。处置：补齐这两项后重试。');
   saveOffice(ws, store);
   let registry = { changed: [], error: '' };
   try { registry = syncRegistry(ws, store, replaced); } catch (e) { registry = { changed: [], error: String(e && e.message ? e.message : e) }; }

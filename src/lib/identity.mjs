@@ -307,18 +307,18 @@ export function migrateIdentity(input) {
   const prev = i.prev || {};
   const next = i.next || {};
   const mode = i.mode === 'direct' ? 'direct' : 'auto';
-  if (!ws) throw new Error('缺工作区根。请提供 ws 参数。');
+  if (!ws) throw new Error('现象：缺工作区根。原因：迁移须定位库根。处置：传入 ws 参数后重试。');
   const prevKind = prev.role;
   const nextKind = next.role;
   const prevOk = prevKind === 'project' || prevKind === 'misc' || prevKind === 'global-task';
   if (!prevOk || (nextKind !== 'project' && nextKind !== 'misc')) {
-    throw new Error('身份互转只处理项目、杂项与全局任务。请调整 prev.role 与 next.role。');
+    throw new Error('现象：身份互转被拒绝。原因：该操作只处理项目、杂项与全局任务。处置：调整 prev.role 与 next.role 后重试。');
   }
 
   const oldName = prevKind === 'project' ? String(prev.project || '') : String(prev.task || '');
   const newName = nextKind === 'project' ? String(next.project || '') : String(next.task || '');
-  if (!oldName || !newName) throw new Error('缺旧名或新名。请提供 prev 与 next 的名称。');
-  if (prevKind === nextKind && String(oldName) === String(newName)) throw new Error('身份未变化，无需迁移。');
+  if (!oldName || !newName) throw new Error('现象：缺旧名或新名。原因：迁移须比对两侧名称以定位目录。处置：补齐 prev 与 next 的名称后重试。');
+  if (prevKind === nextKind && String(oldName) === String(newName)) throw new Error('现象：迁移未执行。原因：新旧角色与名称相同。处置：核对 prev 与 next 后重试，或省略本次迁移。');
 
   // 清单与移动由同一函数产出：每做一步记一条，调用方不再另算一遍。
   const changes = [];
@@ -409,7 +409,7 @@ export function migrateIdentity(input) {
 
   // 归位顺序：先把档案放到目标角色该在的位置，再挪其余内容。否则档案会随库被搬进库根。
   // 目标为项目时还会漏进 _Project_Meta。
-  // 2026-11-16 第二轮测试：杂项转项目时档案落在库根、元数据目录为空。
+  // 2026-11-16 第二轮测试：杂项转项目时档案位于库根、元数据目录为空。
   const metaDir = toProject ? destMeta : destLib;
   if (toProject) {
     for (const name of ARCHIVE_NAMES) {

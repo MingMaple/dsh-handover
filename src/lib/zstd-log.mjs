@@ -115,7 +115,7 @@ function atMagic(buf, off) {
   return off + 4 <= buf.length && buf.readUInt32LE(off) === FRAME_MAGIC_LE;
 }
 
-/** 按 block 头计算帧的压缩长度：>=0 完整帧；-1 尾部不完整；-2 结构非法。 */
+/** 按 block 头计算帧的压缩长度：>=0 完整帧；-1 尾部不完整；-2 结构损坏。 */
 function blockEnd(buf, pos) {
   while (pos + 3 <= buf.length) {
     const h = buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16);
@@ -185,7 +185,7 @@ function decodeFrameInto(out, buf, off, len, carryRef) {
  *         ｜empty（可解码但没有事件）｜no-zstd（缺 zstd API，未尝试）｜unreadable（文件读不到）。
  * 调用方据此区分「无事件」与「解压不可用/坏帧」，不要把失败当成空日志。
  * 逐帧解压、逐行解析，不把全部帧拼成一个巨型字符串（10MB 日志的拼接峰值约 150MB）。
- * 帧边界按 block 头计算，遇到结构非法就退回魔数扫描继续，因此仍能跨过坏帧。
+ * 帧边界按 block 头计算，遇到结构损坏就退回魔数扫描继续，因此仍能跨过坏帧。
  */
 export function decodeLogResult(file) {
   let buf;
@@ -206,7 +206,7 @@ export function decodeLogResult(file) {
   while (pos < buf.length) {
     const len = frameLength(buf, pos);
     if (len < 0) {
-      // 尾部写了一半且后面没有魔数时到此为止；结构非法时跳到下一个魔数继续。
+      // 尾部写了一半且后面没有魔数时到此为止；结构损坏时跳到下一个魔数继续。
       if (len === -2) badFrames++;
       const j = buf.indexOf(MAGIC, pos + 4);
       if (j < 0) break;
@@ -274,7 +274,7 @@ export function decodeLogTail(file, maxFrames) {
 /**
  * 增量读取：只解 [offset, size) 区间内的追加帧（zstd 帧彼此独立，可分段解码）。
  * 返回 { records, nextOffset, carry, size, mtimeMs }。
- * nextOffset 不越过未写完的帧；结构非法帧跳过后仍会推进。
+ * nextOffset 不越过未写完的帧；结构损坏帧跳过后仍会推进。
  * 尾部写了一半的帧留在原处，留到下次读取时处理。调用方不要因此重解整份文件；读不到返回 null。
  * carry 是上一步末尾未闭合的半行文本，调用方原样带回即可跨调用续接。
  */

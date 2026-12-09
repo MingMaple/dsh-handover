@@ -80,7 +80,7 @@ export function archiveStamp(d) {
 /**
  * 归档文件名：`<原文件名>_<YYYYMMDD_HHMMSS>.md`。
  * 「原文件名」取源文件主名（不含扩展名）：全局 `Global_Handover_…`、项目与杂项 `Handover_…`；
- * 不加链标识——归档目录本身已按链隔离（规范 §5）。
+ * 不加链标识：归档目录本身已按链隔离（规范 §5）。
  */
 export function archiveFileName(file, stampText) {
   const base = String(file || "").split(/[\\/]/).pop().replace(/\.md$/i, "");

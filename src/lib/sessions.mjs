@@ -61,7 +61,7 @@ function cwdOf(data) {
  */
 export function projectOf(data) {
   // 先认路径：首条提示是自然语言时解析不出项目名，会被整行过滤。
-  // 不先认路径，在任判定就可能落到已交出的旧会话上。
+  // 不先认路径，在任判定就会指到已交出的旧会话上。
   // cwd 由宿主写入，最可靠。
   const raw = String(cwdOf(data) || '').replace(/\\/g, '/');
   // 插件约定的项目目录固定叫 `Projects`。Windows/macOS 文件系统默认不区分大小写，按折叠匹配；
@@ -137,7 +137,7 @@ export function readSelfPressure(dir, meId) {
   if (one) {
     p = readPressure(one.data);
   } else {
-    // 回退：文件名可能与会话 id 不是一一对应（旧缓存），按原口径全目录扫一次。
+    // 回退：文件名与会话 id 未必一一对应（旧缓存），按原口径全目录扫一次。
     const target = meId.indexOf('session-') === 0 ? meId : 'session-' + meId;
     for (const f of readJsonDir(base)) {
       const stem = f.name.replace('.json', '');

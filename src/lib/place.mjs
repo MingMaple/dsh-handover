@@ -74,7 +74,7 @@ function errText(e) {
 
 /**
  * 取角色对应的工作区 id，缺工作区时按约定创建并注册。
- * 换任建会话前调用，保证接任者一开始就落在正确的工作区里。
+ * 换任建会话前调用，保证接任者一开始就在正确的工作区。
  * 注册表缺 create 或新建失败时不抛错；返回 null 让调用方按已注册工作区兜底。
  * @returns {Promise<string|null>} 工作区 id；普通角色、取不到注册表或无法新建时返回 null
  */
@@ -132,7 +132,7 @@ export async function placeSession(env, sid, info, wsRoot) {
   const target = workspaceTargetFor(wsRoot, info);
   if (!target) return null;
   const reg = registryOf(env);
-  if (!reg) throw new Error('workspaceRegistry 不可用，无法把会话移入工作区');
+  if (!reg) throw new Error('现象：会话未移入工作区。原因：宿主未注入 workspaceRegistry。处置：确认 DSH 版本与插件装配后重启。');
   let row = findWorkspaceRow(workspaceRows(reg), target.path);
   let created = false;
   if (!row) {

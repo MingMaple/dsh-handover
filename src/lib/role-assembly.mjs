@@ -225,7 +225,7 @@ export function createRoleAssembly(runtime) {
   /**
    * 分叉继承：宿主分叉只复制历史，不复制角色条目（header 的 isSeeded 为真即分叉，新会话为假）。
    * 注册是家族属性，可沿用；在任是唯一属性，绝不随分叉复制，故此处不碰登记表。
-   * 角色按会话工作目录推断（项目库、杂项任务目录）；推不出或落在全局根时不动，留给用户显式设定。
+   * 角色按会话工作目录推断（项目库、杂项任务目录）；推不出或位于全局根时不动，留给用户显式设定。
    * @returns {object|null} 新写入的条目；未处理时返回 null
    */
   function inheritForkRole(sid, agent) {

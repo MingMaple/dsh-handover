@@ -967,7 +967,7 @@ for (const head of ['一、首次安装', '二、建项目或杂项会话', '四
 ok(guideText.indexOf('可以这样说') === -1 && guideText.indexOf('时机') === -1, '使用说明不应再出现三栏表头');
 ok(guideText.indexOf('对全局说：「我需要新建一个项目，叫xxx」') !== -1, '示例应注明对谁说');
 ok(guideText.indexOf('「我需要把xxx交给外部会话去做，做完再交回来」') !== -1, '暂任条目应带口显示例');
-ok(guideText.indexOf('「走归还流程吧，项目/杂项要归还给在任会话」') !== -1, '归还条目应写明主体与去向');
+ok(guideText.indexOf('「走归还流程，项目或杂项归还给在任会话」') !== -1, '归还条目应写明主体与去向');
 ok(guideText.indexOf('「将xxx项目/杂项身份改为杂项/项目」') !== -1, '切换身份应写明对象与迁移方向');
 ok(guideText.indexOf('「我记得这一点，我之前要求的是xxx，但是你并不是按照xxx这样做的，你查一下」') !== -1, '回读原文示例应写记忆中的要求');
 ok(guideText.indexOf('把第 3 段') === -1, '回读原文不应要求用户自己定位段落');

@@ -151,7 +151,7 @@ function writeStamp(marker) {
 export async function probeMove({ src, to }) {
   const problems = [];
   const warnings = [];
-  if (!src) throw new Error('缺少当前全局根路径。请提供 src 参数。');
+  if (!src) throw new Error('现象：缺少当前全局根路径。原因：移动前须先确认旧根位置。处置：传入 src 参数后重试。');
   const s = tail(path.resolve(String(src)));
   let st = null;
   try { st = fs.lstatSync(s); } catch { st = null; }
@@ -175,7 +175,7 @@ export async function probeMove({ src, to }) {
   if (!fs.existsSync(path.join(copyFrom, '_Control_Center'))) warnings.push('源目录中无 _Control_Center：请确认该目录是否为全局根。');
 
   const raw = String(to || '').trim();
-  if (!raw) throw new Error('缺少目标路径（to）。请提供目标父目录的绝对路径。');
+  if (!raw) throw new Error('现象：缺少目标路径。原因：移动须给出目标父目录。处置：传入 to 的绝对路径后重试。');
   if (!path.isAbsolute(raw)) problems.push('目标须为绝对路径：' + raw);
   // 语义：to＝目标**父目录**（把整个根目录搬进去）。basename 与当前根同名时，to 直接作为新根。
   const toRaw = tail(path.resolve(raw));
@@ -364,7 +364,7 @@ function stop(m) { log('[中止] ' + m); process.exit(1); }
 /** 派后台助手：等本进程（DSH）退出后自动切换。 */
 export function stageSwitch({ relaunch, waitPid } = {}) {
   const m = readMarker();
-  if (!m || !m.src || !m.dst) throw new Error('无可用迁移标记：尚未执行复制。请先执行一次 move。');
+  if (!m || !m.src || !m.dst) throw new Error('现象：无可用迁移标记。原因：尚未执行复制。处置：先执行一次 move，再重建链接。');
   const st = moveStatus({ src: m.src });
   if (st.phase === 'switched' || st.phase === 'switched+cleaned') return { ok: true, already: true, phase: st.phase, log: switchLogPath() };
   if (st.phase !== 'verified') throw new Error('当前状态不能切换：预期「已复制并校验通过」，实际 phase=' + st.phase + '。请先执行 move 完成复制与校验。');
@@ -406,7 +406,7 @@ export function stageSwitch({ relaunch, waitPid } = {}) {
  */
 export function repairLink() {
   const m = readMarker();
-  if (!m || !m.src || !m.dst) throw new Error('无迁移记录，无法重建链接');
+  if (!m || !m.src || !m.dst) throw new Error('现象：无迁移记录，无法重建链接。原因：未执行过 move。处置：先执行 move 生成记录后重试。');
   if (!fs.existsSync(m.dst)) throw new Error('目标不存在（' + m.dst + '），先确认数据在哪里，本工具不动文件');
   const kind = linkKind();
   let st = null;
@@ -476,7 +476,7 @@ export function retargetPlan({ src, dst } = {}) {
   const m = readMarker();
   const S = tail(path.resolve(String(src || (m && m.src) || '')));
   const D = tail(path.resolve(String(dst || (m && m.dst) || '')));
-  if (!S || S === '.' || !D) throw new Error('缺少源或目标路径。请提供 src 与 dst。');
+  if (!S || S === '.' || !D) throw new Error('现象：缺少源或目标路径。原因：操作须同时知道旧位置与新位置。处置：传入 src 与 dst 后重试。');
   // 已在同一位置（登记修改完成后当前根即新位置）时无项可改，不误报。
   if (samePath(S, D)) return { src: S, dst: D, files: [], total: 0, needed: false };
   const needle = escPath(S);
@@ -658,7 +658,7 @@ export async function rmTree(dir) {
 export async function cleanupOld({ src, confirm } = {}) {
   const st = moveStatus({ src });
   if (st.phase !== 'switched') throw new Error('当前状态不能清理：预期已切换，实际 phase=' + st.phase + '。请先完成切换再删除旧备份。');
-  if (confirm !== true) throw new Error('拒绝删除旧备份：缺少明确确认。请传入 confirm=true 后重试。');
+  if (confirm !== true) throw new Error('现象：删除旧备份未执行。原因：缺少明确确认，该操作不可回滚。处置：确认后传入 confirm=true 重试。');
   if (!st.olds.length) return { ok: true, removed: [], bytes: 0, note: '未找到旧备份目录' };
   const removed = []; const failed = []; let bytes = 0;
   const base = path.basename(st.src) + '.old-';

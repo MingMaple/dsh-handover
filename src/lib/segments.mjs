@@ -73,7 +73,7 @@ export function deriveSegments(records) {
   return segments;
 }
 
-/** 某个事件序号落在哪一段；不在任何段内时返回 null。 */
+/** 某个事件序号属于哪一段；不在任何段内时返回 null。 */
 export function segmentForSeq(segments, seq) {
   const q = Number(seq);
   if (!Number.isFinite(q)) return null;

@@ -282,7 +282,7 @@ export async function compactInTurn(ctx, agent, cfg, signal, plan) {
   if (!compaction || typeof compaction.compactRegion !== 'function') {
     throw new InlineCompactionError(
       INLINE_UNAVAILABLE,
-      '现象：compaction.compactRegion 不可用。原因：预设隔离域、agent 与 profile 作用域均未取到该服务。处置：确认宿主挂载了 compaction-basic；0.2.2-rc.3 起该服务在预设隔离组内，须经 agentPresets.serviceFor 取；或改用轮间压缩。',
+      '现象：compaction.compactRegion 不可用。原因：预设隔离域、agent 与 profile 作用域均未取到该服务。处置：确认宿主挂载了 compaction-basic。宿主为 0.2.2-rc.3 及以后时，该服务在预设隔离组内，须经 agentPresets.serviceFor 取；未能取得时，改用轮间压缩。',
     );
   }
   const meter = tokenMeterOf(ctx, agent);

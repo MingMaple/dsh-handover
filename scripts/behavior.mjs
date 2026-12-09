@@ -89,7 +89,7 @@ section('1 三线制与注入');
   ok(Q(BANDS.advise, { notifiedAdvise: true }).action === 'idle', '建议线同一档位只提示一次');
   const profile = pressureOf({ used: 92000, win: 200000, cfg });
   ok(pressureLineText(profile) === '上下文 92K/200K（46%），余 95K，近3轮 未核，档线 ' + BAND_TEXT + '。', '轮首压力画像一行');
-  ok(/已过整理线/.test(tierPromptText('soft', profile)) && /ho_handover\(action="compact", capsule=…\)/.test(tierPromptText('soft', profile)) && /请将当前任务做到合适断点处后进行上下文压缩流程/.test(tierPromptText('soft', profile)), '整理线提示文案');
+  ok(/已过整理线/.test(tierPromptText('soft', profile)) && /ho_handover\(action="compact", capsule=…\)/.test(tierPromptText('soft', profile)) && /压缩前把当前任务做到合适断点/.test(tierPromptText('soft', profile)), '整理线提示文案');
   ok(/已过建议线/.test(tierPromptText('advise', profile)) && tierPromptText('advise', profile).indexOf('3 档 ' + BAND_TEXT) !== -1, '建议线提示文案');
   ok(hardPromptText(profile) === '上下文 92K/200K（46%），已到强制线 ' + kText(BANDS.hard) + '。插件将立即执行压缩。', '强制线提示文案');
   const st = readSessionState('session-tier-soft');

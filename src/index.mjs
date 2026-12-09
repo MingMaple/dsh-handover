@@ -57,7 +57,7 @@ export function walkUpToWorkspace(start, onMiss) {
   // cwd 的父目录已删除（或 cwd 为盘符根）时，向上无法找到工作区。
   // 此时以登记表记录的工作区为准；登记表也查不到时返回空串（没有工作区根）。
   // 不得原样返回 start：那会把进程 cwd 当成工作区，
-  // 交接、归档与目录创建都会落到 DSH 进程目录（D-112）。
+  // 交接、归档与目录创建都会写进 DSH 进程目录（D-112）。
   try {
     const fromReg = routeWorkspace({ cfg: {} });
     if (fromReg && fromReg !== start && isDir(path.join(fromReg, '_Control_Center'))) return fromReg;

@@ -196,6 +196,35 @@ export function renderSnapshot(snap) {
 /** 快照文件名：秒级时刻 + 毫秒后缀，同一秒内多次写仍可区分（D-122）。 */
 const SNAPSHOT_RE = /^micro_\d{8}_\d{6}(?:_\d{3})?(?:_\d+)?\.md$/;
 
+/**
+ * 把快照文件名解成数字元组 [日期, 时分秒, 毫秒, 序号]；毫秒或序号缺省为 0。
+ * 解析失败返回 null：调用方一律把它当最旧的一份处理（宁可当旧，不误删新）。
+ */
+function snapshotKeyOf(name) {
+  const m = String(name || '').match(/^micro_(\d{8})_(\d{6})(?:_(\d{3}))?(?:_(\d+))?\.md$/);
+  if (!m) return null;
+  return [
+    Number(m[1]),
+    Number(m[2]),
+    m[3] === undefined ? 0 : Number(m[3]),
+    m[4] === undefined ? 0 : Number(m[4]),
+  ];
+}
+
+/** 快照排序：按完整时间戳元组升序（不按字典序，避免同秒第 10 份排到第 2 份前面）。 */
+function compareSnapshots(a, b) {
+  const ka = snapshotKeyOf(a);
+  const kb = snapshotKeyOf(b);
+  if (ka === null || kb === null) {
+    if (ka === null && kb === null) return a < b ? -1 : (a > b ? 1 : 0);
+    return ka === null ? -1 : 1;
+  }
+  for (let i = 0; i < ka.length; i += 1) {
+    if (ka[i] !== kb[i]) return ka[i] - kb[i];
+  }
+  return 0;
+}
+
 function stampForFile(ms) {
   const d = new Date(ms);
   const p = (n) => (n < 10 ? '0' + n : '' + n);
@@ -207,18 +236,34 @@ function stampForFile(ms) {
 
 /** 写一份快照；返回路径与字节数。写完后只保留最近 SNAPSHOT_KEEP 份。 */
 export function writeSnapshot(snap) {
-  if (!snap || !snap.sid) throw new Error('快照缺少会话 id');
+  if (!snap || !snap.sid) throw new Error('现象：快照未写入。原因：缺少会话 id，无法定位会话目录。处置：由调用方传入 snap.sid 后重试。');
   const dir = storeDirFor(snap.sid);
   fs.mkdirSync(dir, { recursive: true });
   const ms = typeof snap.atMs === 'number' ? snap.atMs : Date.now();
   const base = 'micro_' + stampForFile(ms);
-  // 同一 atMs 连续写 2 次时追加序号，避免后写覆盖前写（D-122）。
+  // 同一 atMs 连续写多次时追加序号，避免后写覆盖前写（D-122）。
+  // 序号取「同一时间戳已有最大序号 + 1」而不是从头探空位：清理删掉前面的文件后，
+  // 从头探位会重造最早的名字，紧接着被清理当成最旧的一份删掉，等于最新一份白写。
   let file = path.join(dir, base + '.md');
-  for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, base + '_' + n + '.md');
+  const baseKey = snapshotKeyOf(base + '.md');
+  let maxSeq = 0;
+  let baseTaken = false;
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      if (!SNAPSHOT_RE.test(n)) continue;
+      const k = snapshotKeyOf(n);
+      if (!k || !baseKey) continue;
+      if (k[0] !== baseKey[0] || k[1] !== baseKey[1] || k[2] !== baseKey[2]) continue;
+      if (k[3] === 0) baseTaken = true;
+      else if (k[3] > maxSeq) maxSeq = k[3];
+    }
+  } catch { /* 读目录失败退回覆盖写 */ }
+  if (baseTaken) file = path.join(dir, base + '_' + (Math.max(maxSeq, 1) + 1) + '.md');
+  else if (maxSeq > 0) file = path.join(dir, base + '_' + (maxSeq + 1) + '.md');
   const text = renderSnapshot(snap);
   writeFileAtomic(file, text);
   try {
-    const names = fs.readdirSync(dir).filter((n) => SNAPSHOT_RE.test(n)).sort();
+    const names = fs.readdirSync(dir).filter((n) => SNAPSHOT_RE.test(n)).sort(compareSnapshots);
     for (const name of names.slice(0, Math.max(0, names.length - SNAPSHOT_KEEP))) {
       try { fs.unlinkSync(path.join(dir, name)); } catch { /* 删除失败忽略 */ }
     }
@@ -226,11 +271,11 @@ export function writeSnapshot(snap) {
   return { path: file, bytes: Buffer.byteLength(text, 'utf8') };
 }
 
-/** 列出某会话的快照：份数与最近一份。 */
+/** 列出某会话的快照：份数与最近一份（按时间戳元组排序取末位，与清理口径一致）。 */
 export function listSnapshots(sid) {
   const dir = storeDirFor(sid);
   let names = [];
-  try { names = fs.readdirSync(dir).filter((n) => SNAPSHOT_RE.test(n)).sort(); } catch { names = []; }
+  try { names = fs.readdirSync(dir).filter((n) => SNAPSHOT_RE.test(n)).sort(compareSnapshots); } catch { names = []; }
   const latest = names.length ? names[names.length - 1] : '';
   return {
     count: names.length,

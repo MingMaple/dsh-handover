@@ -1,6 +1,6 @@
 /**
  * 会话投递的唯一入口：把一条纯文本作为用户消息排进目标会话。
- * 角色整理指令、换任启动提示词、压缩后继续，3 处都用它，避免各自拼一套 requestId 与中止信号。
+ * 3 处都走它：角色整理指令、换任启动提示词、压缩后继续。这样只维护一套 requestId 与中止信号。
  */
 
 /**
@@ -29,7 +29,7 @@ export async function wakeSession(controller, sessionId, signal) {
  * @throws {Error} 控制器没有 prompt 方法时抛出：此时无法投递，调用方须报错而不是静默跳过
  */
 export async function sendPrompt(controller, sessionId, text, mode, signal) {
-  if (!controller || typeof controller.prompt !== 'function') throw new Error('sessionController.prompt 不可用');
+  if (!controller || typeof controller.prompt !== 'function') throw new Error('现象：消息未投递。原因：宿主未注入 sessionController.prompt。处置：确认 DSH 版本与插件装配后重启。');
   await wakeSession(controller, sessionId, signal);
   const requestId = (globalThis.crypto && globalThis.crypto.randomUUID)
     ? globalThis.crypto.randomUUID()

@@ -1,4 +1,8 @@
-/** ho_sessions —— 会话调度与在任登记。list 清点、role 设角色、new 建会话、migration-choice 了结迁移待确认、prompt 出提示词、archive/unarchive 归档。office.read/register 管在任，succeed 换任。 */
+/**
+ * ho_sessions：会话调度与在任登记。
+ * 动作分工：list 清点，role 设角色，new 建会话，prompt 出提示词，archive 与 unarchive 归档。migration-choice 了结迁移待确认。
+ * office-read 与 office-register 管在任，succeed 换任。
+ */
 import { textOutput } from '../lib/output.mjs';
 import { nameOf } from '../lib/names.mjs';
 import { NL } from '../lib/text.mjs';

@@ -79,7 +79,7 @@ function writeRolesFile(cfg, data) {
 /** 写入/更新一条角色；返回写入后的条目。 */
 export function writeRole(cfg, sessionId, patch) {
   const sid = String(sessionId || '');
-  if (!sid) throw new Error('缺少会话 id');
+  if (!sid) throw new Error('现象：角色解析中断。原因：缺少会话 id。处置：传入会话 id 后重试。');
   const data = readRoles(cfg);
   // 复制一层再改：readRoles 的对象可能是缓存本体，直接改会污染缓存。
   const sessions = Object.assign({}, data.sessions);
@@ -91,7 +91,7 @@ export function writeRole(cfg, sessionId, patch) {
   if (next.role === 'misc') assertTaskName(next.task);
   // 布局是第二条轴：只收 3 种落点。布局名同样要当目录名用。
   const layout = String(next.layout || '');
-  if (layout && LAYOUTS.indexOf(layout) === -1) throw new Error('布局只接受 project、misc、global-task');
+  if (layout && LAYOUTS.indexOf(layout) === -1) throw new Error('现象：布局取值被拒绝。原因：布局只接受 project、misc 与 global-task。处置：改用其中之一后重试。');
   const layoutName = String(next.layoutName || '');
   if (layout && layoutName) {
     if (layout === 'project') assertProjectName(layoutName);
@@ -221,7 +221,7 @@ export function takePendingNotice(cfg, sessionId) {
   return msg;
 }
 
-/** cwd 落在 Projects/<名>/ 或 _Misc/tasks/<任务>/ 里就据此判定；名字不合法一律不认。 */
+/** cwd 在 Projects/<名>/ 或 _Misc/tasks/<任务>/ 内即据此判定；名字不合法一律不认。 */
 export function roleFromPath(cwd) {
   const seg = parts(cwd);
   for (let i = 0; i < seg.length; i++) {
@@ -278,13 +278,13 @@ export function resolveRole(opts) {
     if (!hit) return null;
     const role = String(hit.role || '');
     if (ROLES.indexOf(role) !== -1) {
-      // 角色表里的名字要当目录名用。历史写入或手工编辑留下的非法名字一律不认，继续往下推断，
-      // 否则会把整条「写交接 → 备份 → 归档」链路卡在 Windows 的非法路径上。
+      // 角色表里的名字要当目录名用。历史写入或手工编辑留下的不合法名字一律不认，继续往下推断，
+      // 否则「写交接 → 备份 → 归档」整条流程会卡在 Windows 的不合法路径上。
       const named = role === 'project' ? isSafeName(hit.project, PROJECT_NAME_MAX)
         : role === 'misc' ? isSafeName(hit.task, TASK_NAME_MAX) : true;
       if (named) {
         const lay = layoutOf(hit);
-        // 布局名不合法时退回按类别落点，不带着非法名字拼路径。
+        // 布局名不合法时退回按类别落点，不带着不合法名字拼路径。
         const ok = !lay.kind || lay.kind === 'global' || layoutNameOk(lay.kind, lay.name);
         const layout = ok && lay.kind && lay.kind !== 'global' ? lay.kind : '';
         const pending = pendingOf(hit);

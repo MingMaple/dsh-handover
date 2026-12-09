@@ -1,5 +1,5 @@
 /**
- * 打包、校验、预演与恢复的实现。
+ * 打包与恢复的实现，含校验与预演。
  * 代码从 4 个旧工具迁入：ho_pack、ho_pack_verify、ho_pack_restore、ho_pack_precheck。
  * 对外只经 ho_workspace(action="backup-pack") 暴露。
  * 4 份旧入口合为 1 份 schema，省下 3 份的固定开销。
@@ -133,7 +133,7 @@ function walk(root, rel, out) {
 export function packCheck(env, args, exec) {
   const ws = env.resolveWs(exec);
   const items = Array.isArray(args.items) && args.items.length ? args.items : [];
-  if (!items.length) throw new Error('action=check 需要 items（项目名列表，写 global 表示全局）');
+  if (!items.length) throw new Error('现象：前置检查未执行。原因：缺少 items。处置：传入项目名列表，写 global 表示全局。');
   const minAge = (typeof args.min_age_min === 'number' ? args.min_age_min : (env.cfg.prepackMinAgeMin || 90)) * 60000;
   const now = Date.now();
   const scan = scanSessions({ dir: env.cacheDir(), meId: env.selfId(exec), cfg: env.cfg, silentHours: env.cfg.sessionScanHours });
@@ -176,13 +176,13 @@ export function packNow(env, args, exec) {
     roots.push(['_Control_Center', path.join(ws, '_Control_Center')]);
     roots.push(['_Project_Meta', path.join(ws, '_Project_Meta')]);
   } else if (kind === 'project') {
-    if (!name) throw new Error('kind=project 需要 name');
+    if (!name) throw new Error('现象：打包未执行。原因：kind=project 时缺 name。处置：传入项目名后重试。');
     assertProjectName(name);
     roots.push(['Projects/' + name, path.join(ws, 'Projects', name)]);
     roots.push(['_Project_Meta/' + name, path.join(ws, '_Project_Meta', name)]);
     roots.push(['_Archives/' + name + '/Handover', path.join(ws, '_Archives', name, 'Handover')]);
   } else if (kind === 'task') {
-    if (!name) throw new Error('kind=task 需要 name');
+    if (!name) throw new Error('现象：打包未执行。原因：kind=task 时缺 name。处置：传入任务名后重试。');
     assertTaskName(name);
     roots.push(['_Misc/tasks/' + name, path.join(ws, '_Misc', 'tasks', name)]);
   } else throw new Error('未知 kind：' + kind);
@@ -262,7 +262,7 @@ export function packNow(env, args, exec) {
 export function packVerify(env, args, exec) {
   const ws = env.resolveWs(exec);
   const packPath = resolveAgainst(ws, args.pack);
-  if (!packPath) throw new Error('action=verify 需要 pack（包路径）');
+  if (!packPath) throw new Error('现象：校验未执行。原因：缺少包路径。处置：传入 pack 后重试。');
   if (!fs.existsSync(packPath)) throw new Error('包不存在：' + packPath);
   const tmp = path.join(ws, '_Temp', '_Global', 'Scratch', 'verify-' + stampNow() + '-' + process.pid);
   const ex = unpack(packPath, tmp, env.cfg);
@@ -273,7 +273,7 @@ export function packVerify(env, args, exec) {
   const unsafe = unsafeManifestPaths(manifest);
   if (unsafe.length) {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
-    throw new Error('包内路径不安全（必须是相对路径、不含 ..）：' + unsafe.slice(0, 3).join('；'));
+    throw new Error('现象：包内路径不安全。原因：条目不是相对路径，或含 ..。处置：重新打包，条目一律写相对路径。首个问题条目：' + unsafe.slice(0, 3).join('；'));
   }
   const same = [], drift = [], missing = [];
   for (const f of manifest.files) {
@@ -297,19 +297,19 @@ export function packRestore(env, args, exec) {
   const ws = env.resolveWs(exec);
   const target = resolveAgainst(ws, args.target || ws);
   const packPath = resolveAgainst(ws, args.pack);
-  if (!packPath) throw new Error('action=restore 需要 pack（包路径）');
+  if (!packPath) throw new Error('现象：恢复未执行。原因：缺少包路径。处置：传入 pack 后重试。');
   if (!fs.existsSync(packPath)) throw new Error('包不存在：' + packPath);
   const apply = args.apply === true && args.dry_run !== true;
   const tmp = path.join(ws, '_Temp', '_Global', 'Scratch', 'restore-' + stampNow() + '-' + process.pid);
   const ex = unpack(packPath, tmp, env.cfg);
   if (ex.code !== 0) throw new Error('解包失败：' + String(ex.out).slice(-300));
   const mf = path.join(tmp, 'manifest.json');
-  if (!fs.existsSync(mf)) throw new Error('包内缺 manifest.json');
+  if (!fs.existsSync(mf)) throw new Error('现象：包内容不可信。原因：包内缺 manifest.json。处置：换用完整包，或重新打包后重试。');
   const manifest = JSON.parse(fs.readFileSync(mf, 'utf8'));
   const unsafe = unsafeManifestPaths(manifest);
   if (unsafe.length) {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
-    throw new Error('包内路径不安全（必须是相对路径、不含 ..），已中止、未写任何文件：' + unsafe.slice(0, 3).join('；'));
+    throw new Error('现象：恢复已中止，未写任何文件。原因：包内条目不是相对路径，或含 ..。处置：换用条目合规的包，或重新打包。首个问题条目：' + unsafe.slice(0, 3).join('；'));
   }
   const bad = [];
   for (const f of manifest.files) {

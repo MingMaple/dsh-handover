@@ -1,4 +1,7 @@
-/** 台账实现 —— 按表格格式追加一行到 Global_Changelog.md。经 ho_docmap 的 changelog-append 动作暴露。 */
+/**
+ * 台账实现：按表格格式追加一行到 Global_Changelog.md。
+ * 对外只经 ho_docmap 的 changelog-append 动作暴露。
+ */
 import fs from 'node:fs';
 import { nameOf } from '../lib/names.mjs';
 import path from 'node:path';

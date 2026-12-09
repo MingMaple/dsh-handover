@@ -241,7 +241,7 @@ function baseWorkspaceTool(env) {
         out.push('已派出后台切换助手（pid ' + r.pid + '）。');
         out.push('  该助手会在完全退出 DSH 后自动完成：旧目录改名、原位建立链接、校验指向' + (r.relaunch ? '，然后重新启动 DSH' : '') + '。');
         out.push('  日志：`' + r.log + '`。');
-        out.push('  提醒：此后不得修改该工作区内的文件，改动只会落在仍在使用的旧目录上。');
+        out.push('  提醒：此后不得修改该工作区内的文件，改动只会写进仍在使用的旧目录。');
         return { text: out.join(NL) };
       }
 

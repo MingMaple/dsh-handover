@@ -4,7 +4,7 @@
  * 动作：registry-read / registry-write / registry-check / plan-read / plan-write / plan-archive /
  *       profile-read / profile-register / profile-validate / profile-presets / changelog-append / rules-read。
  * 写入范围由会话已登记的角色决定：全局只写总注册，项目只写本项目注册，杂项只写本任务注册。
- * 写入者必须是在任会话（以 Office.json 为准）；已交出的旧会话只读。
+ * 写入者须是在任会话（以 Office.json 为准）；已交出的旧会话只读。
  * 写入后重装本会话提示段，实现热更新。
  */
 import path from 'node:path';

@@ -91,20 +91,39 @@ export function createAnchorOps(runtime) {
     return patch;
   }
 
-  /** 写锚点：失败只留痕，不阻断压缩；胶囊降级为「目标未核」。 */
+  /**
+   * 写锚点：失败只留痕，不阻断压缩；胶囊降级为「目标未核」。
+   * 返回 dropped 供胶囊尾行与回执使用（失败分支全 0）。
+   */
   function writeAnchorFor(sid, session, status) {
     const file = anchorFileFor(sid);
-    if (!file) return { ok: false, path: '', sections: null, tokens: 0, overBudget: false };
+    if (!file) {
+      return {
+        ok: false, path: '', sections: null, tokens: 0, overBudget: false,
+        dropped: { constraints: 0, facts: 0, decisions: 0 },
+      };
+    }
     try {
       const saved = mergeAnchor(sid, anchorPatchFor(session, status), cfg);
       if (saved.overBudget) {
         noteInline('anchor over budget ' + sid + ' tokens=' + saved.tokens
           + ' limit=' + (Number(cfg.anchorMaxTokens) || 1500));
       }
-      return { ok: true, path: saved.path, sections: saved.sections, tokens: saved.tokens, overBudget: saved.overBudget };
+      const dropped = saved.dropped || { constraints: 0, facts: 0, decisions: 0 };
+      if (dropped.constraints + dropped.facts + dropped.decisions > 0) {
+        noteInline('anchor dropped ' + sid + ' constraints=' + dropped.constraints
+          + ' facts=' + dropped.facts + ' decisions=' + dropped.decisions);
+      }
+      return {
+        ok: true, path: saved.path, sections: saved.sections, tokens: saved.tokens,
+        overBudget: saved.overBudget, dropped,
+      };
     } catch (e) {
       noteInline('anchor write failed ' + sid + ': ' + msgOf(e));
-      return { ok: false, path: file, sections: null, tokens: 0, overBudget: false };
+      return {
+        ok: false, path: file, sections: null, tokens: 0, overBudget: false,
+        dropped: { constraints: 0, facts: 0, decisions: 0 },
+      };
     }
   }
 

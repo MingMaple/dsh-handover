@@ -1,8 +1,9 @@
 /**
- * 会话锚点：压缩前写入的增量材料，落在会话目录内的 dsh-handover/anchor.md。
+ * 会话锚点：压缩前写入的增量材料，存于会话目录内的 dsh-handover/anchor.md。
  * 这是会话侧车：随会话删除而消失，插件卸载不影响其可读性。
- * 只做字段合并与节渲染，不裁剪任何段；超出上限只报告。
- * 写盘用临时文件加改名，旧文件保留一份 .bak。
+ * 只做字段合并与节渲染；保留 8/12 条上限（约束取 constraintMax，事实与决策各 12 条），
+ * 超出部分丢弃并计数回执，不静默吞掉。
+ * 写盘用临时文件加改名，旧文件按代数保留最近 3 代（.bak / .bak.2 / .bak.3）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +28,9 @@ const SECTIONS = [
 
 const LIST_CAP = 12;
 const EMPTY = '（无）';
+
+/** 备份代数：从新到旧，保留最近 3 代。 */
+const BACKUP_GENERATIONS = ['anchor.md.bak', 'anchor.md.bak.2', 'anchor.md.bak.3'];
 
 /** 锚点绝对路径。 */
 export function anchorPathFor(sid) {
@@ -105,23 +109,44 @@ function dedupeKey(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
-/** 并集：旧在前、新在后，去重，上限内超出的新项丢弃。 */
+/**
+ * 并集：旧在前、新在后，去重，上限内超出的新项丢弃并计数。
+ * dropped 按去重后的新项计：重复项不算丢弃，同一被挡项的后续重复也只计一次。
+ * @returns {{list:string[], dropped:number}}
+ */
 function unionList(oldList, newList, cap) {
   const out = [];
   const seen = new Set();
+  let dropped = 0;
   for (const item of oldList.concat(newList)) {
     const key = dedupeKey(item);
     if (!key || seen.has(key)) continue;
-    if (out.length >= cap) continue;
     seen.add(key);
+    if (out.length >= cap) { dropped += 1; continue; }
     out.push(item);
   }
-  return out;
+  return { list: out, dropped };
 }
 
-/** 追加去重，上限内超出的新项丢弃。 */
+/** 追加去重，上限内超出的新项丢弃并计数。 */
 function appendList(oldList, newList, cap) {
   return unionList(oldList, newList, cap);
+}
+
+/**
+ * 备份按代数轮转：先删最旧一代，再逐代后移，最后把当前文件复制为 .bak。
+ * 任一步失败都只吞掉，不阻断锚点写入。
+ */
+function rotateBackups(file) {
+  try {
+    const dir = path.dirname(file);
+    const at = (name) => path.join(dir, name);
+    const [g1, g2, g3] = BACKUP_GENERATIONS;
+    if (fs.existsSync(at(g3))) fs.rmSync(at(g3), { force: true });
+    if (fs.existsSync(at(g2))) fs.renameSync(at(g2), at(g3));
+    if (fs.existsSync(at(g1))) fs.renameSync(at(g1), at(g2));
+    if (fs.existsSync(file)) fs.copyFileSync(file, at(g1));
+  } catch { /* 备份轮转失败不阻断写入 */ }
 }
 
 function budgetOf(cfg) {
@@ -135,7 +160,9 @@ function budgetOf(cfg) {
  * @param {string} sid 会话 id
  * @param {object} patch 字段 goal/status 为字符串；其余为字符串数组
  * @param {object} [cfg] 配置覆盖，默认取 DEFAULTS
- * @returns {{path:string, bytes:number, tokens:number, overBudget:boolean, sections:object}}
+ * @returns {{path:string, bytes:number, tokens:number, overBudget:boolean, sections:object,
+ *   dropped:{constraints:number, facts:number, decisions:number},
+ *   backup:{kept:number, generations:string[]}}}
  */
 export function mergeAnchor(sid, patch, cfg) {
   const p = patch || {};
@@ -151,9 +178,12 @@ export function mergeAnchor(sid, patch, cfg) {
 
   const constraintMax = Number.isFinite(c.constraintMax) && c.constraintMax > 0
     ? Math.floor(c.constraintMax) : DEFAULTS.constraintMax;
-  next.constraints = unionList(old.constraints, cleanList(p.constraints), constraintMax);
-  next.facts = appendList(old.facts, cleanList(p.facts), LIST_CAP);
-  next.decisions = appendList(old.decisions, cleanList(p.decisions), LIST_CAP);
+  const cons = unionList(old.constraints, cleanList(p.constraints), constraintMax);
+  const facts = appendList(old.facts, cleanList(p.facts), LIST_CAP);
+  const decisions = appendList(old.decisions, cleanList(p.decisions), LIST_CAP);
+  next.constraints = cons.list;
+  next.facts = facts.list;
+  next.decisions = decisions.list;
 
   for (const key of ['pending', 'files', 'pointers']) {
     const incoming = cleanList(p[key]);
@@ -162,9 +192,7 @@ export function mergeAnchor(sid, patch, cfg) {
 
   const text = renderAnchor(next);
   const tokens = estimateTokens(text);
-  if (fs.existsSync(file)) {
-    try { fs.copyFileSync(file, file + '.bak'); } catch { /* 备份失败不阻断写入 */ }
-  }
+  rotateBackups(file);
   writeFileAtomic(file, text);
   return {
     path: file,
@@ -172,5 +200,7 @@ export function mergeAnchor(sid, patch, cfg) {
     tokens,
     overBudget: tokens > budgetOf(c),
     sections: next,
+    dropped: { constraints: cons.dropped, facts: facts.dropped, decisions: decisions.dropped },
+    backup: { kept: BACKUP_GENERATIONS.length, generations: BACKUP_GENERATIONS.slice() },
   };
 }

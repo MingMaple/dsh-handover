@@ -1,5 +1,5 @@
 /**
- * 会话级运行数据：统一落在会话目录内 `<会话目录>/dsh-handover/`。
+ * 会话级运行数据：统一存于会话目录内 `<会话目录>/dsh-handover/`。
  *
  * 放置理由：会话目录由宿主与用户整目录删除，产物随会话一起消失，且不依赖插件
  * 是否加载、是否运行。宿主只按 `session.vN.jsonl[.zstd]` 文件名识别会话，子目录
@@ -184,7 +184,7 @@ export function readSessionState(sid) {
  */
 export function writeSessionState(sid, state, logger) {
   const id = String(sid || '');
-  if (!id) throw new Error('状态缺少会话 id');
+  if (!id) throw new Error('现象：状态未写入。原因：缺少会话 id，无法定位会话目录。处置：传入会话 id 后重试。');
   const loc = storeLocation(id, stagedSids.has(id));
   let promoted = [];
   if (loc.staged) {

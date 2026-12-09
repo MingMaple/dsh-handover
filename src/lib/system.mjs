@@ -402,7 +402,7 @@ export function checkRegistries(ws, info) {
 /** 写任务级注册：原子写，写前备份。 */
 export function writeRegistry(ws, info, data) {
   const file = registryAbsPath(ws, info);
-  if (!file) throw new Error('没有可写的注册路径：角色未定');
+  if (!file) throw new Error('现象：注册未写入。原因：角色未定，注册路径无法解析。处置：先为会话设定角色后重试。');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   let backup = '';
   if (isFile(file)) {
@@ -455,7 +455,7 @@ export function readPlan(ws, info) {
 /** 写计划：先归档旧计划，再原子写入。返回 { rel, archived, bytes }。 */
 export function writePlan(ws, info, text) {
   const rel = planRelPath(ws, info);
-  if (!rel) throw new Error('没有可写的计划路径：角色未定');
+  if (!rel) throw new Error('现象：计划未写入。原因：角色未定，计划路径无法解析。处置：先为会话设定角色后重试。');
   const archived = archivePlan(ws, info);
   const abs = path.join(String(ws || ''), rel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });

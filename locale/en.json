@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Context governance (dsh-handover)",
-    "description": "A complete workflow: before the context fills, key points are written down and the context is compacted; rotation happens when needed. Heavy tasks get a plan before execution. A task can be handed to a session outside DeepSeek Harness (DSH) and returned; a whole project can be transferred the same way.",
+    "description": "A cross-session workflow: before the context fills, key points are written down and the context is compacted; rotation happens when needed. Heavy tasks get a plan before execution. A task can be handed to a session outside DeepSeek Harness (DSH) and returned; a whole project can be transferred the same way.",
     "detail": "docs/DETAIL.en.md"
   }
 }

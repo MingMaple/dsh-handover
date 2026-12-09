@@ -3,12 +3,12 @@
  * 工具文件一律用 nameOf、PEER_NAME 取名；index.mjs 启动时校验位置表，改名只需改这里。
  *
  * 工具面共 6 个入口：
- *   ho_status    —— 阶段、简报、自检、漂移、token 体检、闸门与原文召回
- *   ho_handover  —— 交接读写、换任重写与压缩登记
- *   ho_docmap    —— 体系注册、计划、骨架、台账与规则正文
- *   ho_sessions  —— 会话调度、在任登记与换任
- *   ho_workspace —— 工作区生命周期与备份迁移
- *   peer         —— 平级会话的动作入口
+ *   ho_status    阶段、简报、自检、漂移、token 体检、闸门与原文召回
+ *   ho_handover  交接读写、换任重写与压缩登记
+ *   ho_docmap    体系注册、计划、骨架、台账与规则正文
+ *   ho_sessions  会话调度、在任登记与换任
+ *   ho_workspace 工作区生命周期与备份迁移
+ *   peer         平级会话的动作入口
  */
 const PREFIX = 'ho';
 

@@ -95,7 +95,7 @@ export function resolveWorkspaceId(key) {
     if (ws.title === raw) return id;
     if (ws.path !== undefined) {
       if (trimSlash(ws.path) === want) return id;
-      // 注册表存的是真实路径，入参可能是 /root/<项目名> 这类软链接；两者都认
+      // 注册表存的是真实路径，入参有时是 /root/<项目名> 这类软链接；两者都认
       try {
         if (trimSlash(fs.realpathSync(ws.path)) === trimSlash(fs.realpathSync(raw))) return id;
       } catch (error) {
@@ -108,7 +108,7 @@ export function resolveWorkspaceId(key) {
 
 /**
  * 读一个会话的投影缓存（水位 / 运行状态 / 项目名的来源）。
- * 缓存可能尚未生成，宿主也可能正在写入，因此读不到时返回 null，由调用方按缺省值展示。
+ * 缓存尚未生成或宿主正在写入，因此读不到时返回 null，由调用方按缺省值展示。
  * @param {string} sessionId 会话 id
  * @returns {object|null} 投影缓存对象；读不到返回 null
  */

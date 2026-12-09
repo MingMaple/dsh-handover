@@ -154,7 +154,7 @@ export function readProfile(ws, info) {
 
 export function writeProfile(ws, info, raw) {
   const p = profilePathFor(ws, info);
-  if (!p) throw new Error('当前角色没有骨架路径（须为项目或杂项）');
+  if (!p) throw new Error('现象：骨架路径解析失败。原因：当前角色不是项目或杂项。处置：先为会话设定项目或杂项角色后重试。');
   const r = normalizeProfile(raw, info);
   if (r.errors.length) throw new Error('骨架结构不合法：' + r.errors.join('；'));
   fs.mkdirSync(path.dirname(p), { recursive: true });

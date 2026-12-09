@@ -164,6 +164,6 @@ export function renderLintProject(name, rows) {
     if (it.res.verdict === "不合格") fails++;
     else if (it.res.verdict === "缺节") gaps++;
   }
-  out.push("判定：" + list.length + " 个项目 —— 不合格 " + fails + " 个（须修正）、缺节 " + gaps + " 个（新规范尚未铺开，属正常）");
+  out.push("判定：" + list.length + " 个项目 —— 不合格 " + fails + " 个（须修正）、缺节 " + gaps + " 个（新规范尚未覆盖全部项目，属正常）");
   return out;
 }

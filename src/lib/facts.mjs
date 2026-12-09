@@ -11,10 +11,10 @@ export function bandsText(cfg) {
     const n = Number(v);
     return Math.round((Number.isFinite(n) ? n : dflt) * 100);
   };
-  return '分档按当前窗口纯比例：整理线 ' + pct(c.softRatio, 0.35)
+  return '比例取自当前窗口：整理线 ' + pct(c.softRatio, 0.35)
     + '%、建议线 ' + pct(c.adviseRatio, 0.5)
     + '%、强制线 ' + pct(c.hardRatioCap, 0.65)
-    + '%，不设绝对上限，预留输出只用于余量展示、不参与分档。窗口读不到时不判定。';
+    + '%。不设绝对上限，预留输出只用于余量展示，不参与分档。窗口读不到时不判定。';
 }
 
 /** 提示段与工具描述的加权 token 估算：CJK 与全角标点每字符 1 token，其余每 4 字符 1 token。 */

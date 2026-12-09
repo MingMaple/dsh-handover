@@ -41,7 +41,7 @@ function findWorkspaceId(key) {
 }
 
 /**
- * 新建会话落在哪个工作区：优先用用户指定的 workspace 或 cwd。项目按标题或路径自动匹配；全局落到当前工作区。
+ * 新建会话建在哪个工作区：优先用用户指定的 workspace 或 cwd。项目按标题或路径自动匹配；全局建在当前工作区。
  * 返回 workspaceId；找不到时抛出可直接展示的中文错误，并列出已注册的工作区。
  * @param {object} env 插件环境
  * @param {object} exec 工具执行上下文（用来取当前工作区根）
@@ -69,7 +69,7 @@ export function resolveWorkspaceFor(env, exec, kind, project, task, opts) {
   if (o.workspace) return pickWorkspace(o.workspace);
   if (o.cwd) {
     if (!isDir(o.cwd)) throw new Error('cwd 不存在：' + o.cwd);
-    // cwd 若正好是已注册工作区的根，必须按 workspaceId 建；否则会话会落进「未分组」。
+    // cwd 若正好是已注册工作区的根，必须按 workspaceId 建；否则会话会进入「未分组」。
     let wid = null;
     try { wid = findWorkspaceId(o.cwd); } catch { wid = null; }
     if (!wid) {
@@ -79,7 +79,7 @@ export function resolveWorkspaceFor(env, exec, kind, project, task, opts) {
     return wid;
   }
   if (project) {
-    // 项目会话：按项目名找同名工作区，或路径落在 Projects/<项目>、_Project_Meta/<项目> 下的工作区。
+    // 项目会话：按项目名找同名工作区，或路径在 Projects/<项目>、_Project_Meta/<项目> 下的工作区。
     // 路径比较按平台折算大小写：Windows/macOS 折叠，Linux 区分；目录段必须整段相等，
     // 避免「Demo」误匹配「Demo2」的工作区。此前固定用小写 `/projects/` 与 pathKey 比较，
     // Linux 上 pathKey 保留 `Projects` 原样，项目工作区反而匹配不到。
@@ -109,7 +109,7 @@ export function resolveWorkspaceFor(env, exec, kind, project, task, opts) {
   if (o.fallbackWs === true) return pickWorkspace(ws);
   throw new Error('新建会话须指明工作区：传 workspace（id、标题或路径），或 cwd（某个已注册工作区的根）。' + NL
     + '已注册的工作区：' + NL + choices + NL
-    + '全局会话落在标题含「全局」的工作区。项目会话同时传 project 与该项目的 workspace；杂项会话传该项目之外的独立工作区。');
+    + '全局会话建在标题含「全局」的工作区。项目会话同时传 project 与该项目的 workspace；杂项会话传该项目之外的独立工作区。');
 }
 
 /**
@@ -211,7 +211,7 @@ export async function sessionNew(env, args, exec, signal) {
   const controller = env.controller();
   // 换任（新建接班会话）先问用户。
   if (args.confirm !== true) throw new Error('新建会话（换任）须经当前用户确认：先说明将建立接任会话并取得同意，再传 confirm=true');
-  if (!controller) throw new Error('ctx.sessionController 不可用');
+  if (!controller) throw new Error('现象：会话操作未执行。原因：宿主未注入 ctx.sessionController。处置：确认 DSH 版本与插件装配后重启。');
   // 名字要落成目录：先校验，别等会话建完、写角色表时才失败（那样会留下一个没有角色的会话）。
   if (args.project) assertProjectName(String(args.project));
   if (args.task) assertTaskName(String(args.task));
@@ -245,7 +245,7 @@ export async function sessionNew(env, args, exec, signal) {
   // 全局任务独立且不迁时，新会话尚未有目标项目目录，工作区只能回落到调用者所在的那个。
   const askKeep = !!args.from_task && migrateMode === 'ask';
 
-  // ---- 工作区解析：新建会话必须落到明确的工作区，不允许静默落进调用者所在的工作区。
+  // ---- 工作区解析：新建会话必须建在明确的工作区，不允许静默沿用调用者所在的工作区。
   // 先解析再迁移：解析失败时不得已经把任务库移走（D-128）。
   const workspaceId = resolveWorkspaceFor(env, exec, finalRole, project, task, {
     workspace: args.workspace,
@@ -262,10 +262,10 @@ export async function sessionNew(env, args, exec, signal) {
   if (args.from_task) {
     let caller = null;
     try { caller = env.roleOf(exec); } catch { caller = null; }
-    if (!caller || caller.role !== 'global') throw new Error('from_task 只对全局会话开放');
+    if (!caller || caller.role !== 'global') throw new Error('现象：操作被拒绝。原因：from_task 只对全局会话开放。处置：改由全局会话执行。');
     const oldTask = String(args.from_task).trim();
     assertTaskName(oldTask);
-    if (finalRole !== 'project' && finalRole !== 'misc') throw new Error('from_task 须同时给 role=project 或 role=misc');
+    if (finalRole !== 'project' && finalRole !== 'misc') throw new Error('现象：操作被拒绝。原因：from_task 须同时给出目标角色。处置：补传 role=project 或 role=misc 后重试。');
     if (migrateMode === 'ask') {
       layout = 'global-task';
       layoutName = oldTask;
@@ -469,12 +469,12 @@ export function sessionPrompt(env, args, exec) {
 export async function sessionArchive(env, args, exec) {
   const reg = env.registry();
   if (!reg || typeof reg.archiveSession !== 'function') {
-    throw new Error('workspaceRegistry.archiveSession 不可用（先跑 ho_status（view=diag） 看服务可见性）');
+    throw new Error('现象：会话未归档。原因：宿主未注入 workspaceRegistry.archiveSession。处置：先跑 ho_status(view=diag) 看服务可见性，再重启 DSH。');
   }
   const sid = String(args.session_id || '').trim();
-  if (!sid) throw new Error('必须给 session_id');
+  if (!sid) throw new Error('现象：缺少 session_id。原因：该动作须指定目标会话。处置：传入目标会话 id 后重试。');
   const me = env.selfId(exec);
-  if (me && sid === me) throw new Error('不能归档当前会话（会把自己一起停掉）');
+  if (me && sid === me) throw new Error('现象：归档被拒绝。原因：归档当前会话会连带停掉本会话。处置：改归档其他会话。');
   const out = [];
   try {
     await reg.archiveSession(sid, args.force === true ? { stopActivity: true } : {});
@@ -495,10 +495,10 @@ export async function sessionArchive(env, args, exec) {
 export async function sessionUnarchive(env, args) {
   const reg = env.registry();
   if (!reg || typeof reg.unarchiveSession !== 'function') {
-    throw new Error('workspaceRegistry.unarchiveSession 不可用（先跑 ho_status（view=diag） 看服务可见性）');
+    throw new Error('现象：会话未取消归档。原因：宿主未注入 workspaceRegistry.unarchiveSession。处置：先跑 ho_status(view=diag) 看服务可见性，再重启 DSH。');
   }
   const sid = String(args.session_id || '').trim();
-  if (!sid) throw new Error('必须给 session_id');
+  if (!sid) throw new Error('现象：缺少 session_id。原因：该动作须指定目标会话。处置：传入目标会话 id 后重试。');
   try { await reg.unarchiveSession(sid); } catch (e) {
     throw new Error('解归档失败：' + String(e && e.message ? e.message : e));
   }

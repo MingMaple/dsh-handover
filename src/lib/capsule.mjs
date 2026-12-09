@@ -1,9 +1,10 @@
 /**
  * 压缩后胶囊：一条纯文本，取代旧的交接起点。
- * 助手胶囊由助手自述正文；机制兜底只保留锚点（目标、约束、状态）
+ * 助手胶囊由助手自述正文；机制兜底只保留锚点，含目标、约束与状态 3 项
  * 与最近 6 轮会话记录里按关键词抽出的句子，抽不到写「（无）」。
  * 约束逐条保留原文，探针判为缺失的条目额外标注。
- * 不裁剪；超限由调用方报告。
+ * 助手胶囊不裁剪（超限由 compact 入口拒绝）；机制兜底胶囊传 limit 时按固定优先级裁剪：
+ * 先砍摘录句，再截目标／状态文本，约束一条不丢；约束本身已超限则允许超出并写明。
  */
 import { visibleTextOf } from './events.mjs';
 
@@ -13,8 +14,13 @@ const MISSING_MARK = '（以本行原文为准）';
 /** 助手胶囊正文上限；超出由 compact 入口硬拒绝，不截断。 */
 export const CAPSULE_MAX_CHARS = 4000;
 
-/** 渲染后参考上限：只用于报告，不拒绝、不裁剪。 */
+/**
+ * 渲染后上限：助手胶囊只报告不裁；机制兜底胶囊传 limit 时按优先级裁剪到该长度以内。
+ */
 export const CAPSULE_RENDER_MAX_CHARS = 4600;
+
+/** 约束条数上限缺省值：与 config.mjs 的 constraintMax 默认值保持一致。 */
+export const CAPSULE_CONSTRAINT_MAX = 8;
 
 /** 机制兜底抽取关键词：命中任一即保留该句。 */
 export const CAPSULE_KEYWORDS = ['下一步', '待办', '未完成', '待确认', '待修', '错误', '失败', '异常', '路径'];
@@ -143,23 +149,55 @@ export function extractKeywordSentences(records, opts) {
   return out;
 }
 
+/** 约束上限：取 cfg.constraintMax，缺省 8。 */
+function constraintCapOf(cfg) {
+  const max = Number(cfg && cfg.constraintMax);
+  return Number.isFinite(max) && max > 0 ? Math.floor(max) : CAPSULE_CONSTRAINT_MAX;
+}
+
+/** 锚点丢弃回执尾行：只报约束，事实与决策的丢弃只走日志。 */
+function droppedTailLine(dropped, constraintCap) {
+  const n = dropped && Number.isFinite(dropped.constraints) && dropped.constraints > 0
+    ? Math.floor(dropped.constraints) : 0;
+  if (!n) return '';
+  return '已丢弃 ' + n + ' 条约束（上限 ' + constraintCap + ' 条，原文不保留）';
+}
+
+/** 裁剪说明行：N 条摘录句被砍；截了目标文本时与目标同句说明。 */
+function omitNotice(omitted, total, withGoal) {
+  return '（已省略 ' + omitted + ' 条摘录句' + (withGoal ? '与部分目标文本' : '')
+    + '，约束 ' + total + ' 条全保留）';
+}
+
+/** 约束本身已超渲染上限时的尾行：允许超出，绝不丢约束。 */
+function overflowNotice(total) {
+  return '（约束 ' + total + ' 条全保留，已超渲染上限）';
+}
+
 /**
  * 渲染胶囊。
  * 传入 source="assistant"（或 label）且 body 非空时，渲染助手自述胶囊：抬头、正文原样、召回提示。
  * 其余情况渲染机制兜底：只拼抬头、目标/状态、约束逐条原文与关键词摘录，
  * 摘录由调用方在压缩前从会话日志抽出；抽不到写「（无）」。
+ * 机制兜底传 limit 时按优先级裁剪：约束逐条原文最先保留，其次目标／状态，摘录句从末尾先砍。
  * @param {{label?:string, source?:'assistant'|'mechanism', body?:string,
  *   anchor?:object, anchorPath?:string, excerpts?:string[], before?:number, after?:number, shadow?:number,
- *   count?:number, max?:number, missing?:string[], cfg?:object}} input
+ *   count?:number, max?:number, missing?:string[], cfg?:object, limit?:number,
+ *   dropped?:{constraints?:number, facts?:number, decisions?:number}}} input
+ * @param {{rawChars?:number, trimmed?:boolean, omitted?:number}} [meta]
+ *   可选：填入裁剪回执（裁剪前长度、是否裁剪、省略摘录句数）。
  * @returns {string}
  */
-export function renderCapsule(input) {
+export function renderCapsule(input, meta) {
   const i = input || {};
+  const out = meta && typeof meta === 'object' ? meta : null;
   const path = i.anchorPath || '（未解析）';
   const body = typeof i.body === 'string' ? i.body.trim() : '';
   const assistant = !!body && (i.source === 'assistant' || /助手胶囊/.test(labelOf(i)));
   if (assistant) {
-    return [headLine(i), body, recallLine(path)].join(NL);
+    const text = [headLine(i), body, recallLine(path)].join(NL);
+    if (out) { out.rawChars = text.length; out.trimmed = false; out.omitted = 0; }
+    return text;
   }
 
   const anchor = i.anchor || {};
@@ -167,11 +205,63 @@ export function renderCapsule(input) {
   const excerpts = listOf(i.excerpts);
   const goal = typeof anchor.goal === 'string' && anchor.goal.trim() ? anchor.goal.trim() : '未核';
   const status = typeof anchor.status === 'string' ? anchor.status.trim() : '';
+  const total = constraints.length;
+  const head = headLine(i);
+  const cons = constraintsLine(constraints, i.missing);
+  const goalBody = status ? goal + '。状态：' + status : goal;
+  const tail = droppedTailLine(i.dropped, constraintCapOf(i.cfg));
 
-  return [
-    headLine(i),
-    '目标：' + goal + (status ? '。状态：' + status : ''),
-    constraintsLine(constraints, i.missing),
-    '近期关键字摘录：' + (excerpts.length ? NL + excerpts.join(NL) : '（无）'),
-  ].join(NL);
+  const build = (goalText, exs, notice) => {
+    const parts = [
+      head,
+      '目标：' + goalText,
+      cons,
+      '近期关键字摘录：' + (exs.length ? NL + exs.join(NL) : '（无）'),
+    ];
+    if (notice) parts.push(notice);
+    if (tail) parts.push(tail);
+    return parts.join(NL);
+  };
+
+  const full = build(goalBody, excerpts, '');
+  const limit = Number.isFinite(i.limit) && i.limit > 0 ? Math.floor(i.limit) : 0;
+  let text = full;
+  let trimmed = false;
+  let omitted = 0;
+
+  if (limit && full.length > limit) {
+    trimmed = true;
+    // 第一优先级之外先砍摘录：从末尾逐句砍，说明行本身也计入 limit。
+    let fitted = '';
+    for (let k = 1; k <= excerpts.length; k += 1) {
+      const candidate = build(goalBody, excerpts.slice(0, excerpts.length - k), omitNotice(k, total, false));
+      if (candidate.length <= limit) { fitted = candidate; omitted = k; break; }
+    }
+    if (fitted) {
+      text = fitted;
+    } else {
+      // 摘录砍光仍超限：截目标／状态文本，加「…」，说明行合并成一句。
+      omitted = excerpts.length;
+      const notice = omitNotice(omitted, total, true);
+      const avail = limit - build('', [], notice).length;
+      if (avail > 0) {
+        let lo = 0;
+        let hi = goalBody.length;
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          if (build(goalBody.slice(0, mid) + '…', [], notice).length <= limit) lo = mid;
+          else hi = mid - 1;
+        }
+        const cut = build(goalBody.slice(0, lo) + '…', [], notice);
+        if (cut.length <= limit) text = cut;
+      }
+      if (text === full) {
+        // 约束本身已超限：保留全部约束、允许超出，不得为凑长度丢约束。
+        text = build(goalBody, [], overflowNotice(total));
+      }
+    }
+  }
+
+  if (out) { out.rawChars = full.length; out.trimmed = trimmed; out.omitted = trimmed ? omitted : 0; }
+  return text;
 }
