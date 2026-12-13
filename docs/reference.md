@@ -178,7 +178,7 @@ DSH 的 agent preset（标准、PTC 模式等）决定该会话的系统提示�
 
 | 通道 | 插件做什么 | 预设变化时的影响 |
 |---|---|---|
-| 工具 | `ctx.tools.register(tool, { when })` 按角色可见性逐步装配 | 预设换了工具表也不改变本插件工具的装配判定；该预设未加载本插件时工具自然不存在 |
+| 工具 | 按角色可见性装配：0.3.0 之前的内核用 `ctx.tools.register(tool, { when })` 逐步判定，0.3.0 起改用 `ctx.tools.restrict` 在 agent 作用域收窄 | 预设换了工具表也不改变本插件工具的装配判定；该预设未加载本插件时工具自然不存在 |
 | 提示 | `systemPrompt.section({ name: 'dsh-handover:manual', order })` 追加本插件命名段落 | 只追加自己的段落，不改官方提示词正文 |
 | 会话事件与压缩 | 只读 `session/event`；在 `agent/pre-step` 读本会话水位，轮首追加水位行，到线追加提示，强制线在轮内调用 `compactRegion`；助手入口同样在轮内调用 | 与预设无关 |
 

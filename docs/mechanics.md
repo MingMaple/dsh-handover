@@ -68,4 +68,4 @@ DSH 的 agent preset 决定该会话的系统提示结构与工具表，可在�
 预设隔离域里的服务按普通 Context 查找看不到。宿主 0.2.2-rc.3 起，标准预设把 `compaction` 放进 `cordis:group` 隔离组，组外的 `agent.ctx` 与根 `ctx` 都只命中 Host realm。
 插件因此按「预设隔离域（`agentPresets.serviceFor`）→ agent 作用域 → profile 作用域」顺序解析服务，逐级回退；未取到时按能力停用。读取的只是服务能力，不是预设名。
 
-工具以 `ctx.tools.register(tool, { when })` 按角色可见性装配，提示以 `systemPrompt.section({ name: 'dsh-handover:manual', order })` 追加命名段落，不改官方提示词正文。换预设不改变判据、快照与交接流程。预设未加载本插件时，工具不存在。配置建议与边界见 [配置参考](reference.md) 第 8 节。
+工具按角色可见性装配：0.3.0 之前的内核用 `ctx.tools.register(tool, { when })` 逐步判定，0.3.0 起内核不再提供该选项，改用 `ctx.tools.restrict` 在 agent 作用域收窄，换角色后下一轮生效。提示以 `systemPrompt.section({ name: 'dsh-handover:manual', order })` 追加命名段落，不改官方提示词正文。换预设不改变判据、快照与交接流程。预设未加载本插件时，工具不存在。配置建议与边界见 [配置参考](reference.md) 第 8 节。
