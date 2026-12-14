@@ -17,9 +17,9 @@ import { judgeRotation, sessionStartOf } from './lib/rotation.mjs';
 import { rotationNoticeText } from './lib/inject.mjs';
 import { sendPrompt } from './lib/prompt.mjs';
 import { usableWindow, bandsFor, judgeLevel, growthOf, pressureOf, roiOf, lowRoiStreakOf, settlePendingAfter } from './lib/pressure.mjs';
-import { selectCompactionRange, selectFullRange, compactInTurn, INLINE_UNAVAILABLE, resolveService, compactionSourceOf } from './lib/engine.mjs';
+import { selectCompactionRange, selectFullRange, compactInTurn, renderKeptTurns, turnsOf, INLINE_UNAVAILABLE, resolveService, compactionSourceOf } from './lib/engine.mjs';
 import { createInlineEngine } from './lib/inline-engine.mjs';
-import { compactionStateOf } from './lib/events.mjs';
+import { compactionStateOf, visibleTextOf, toolResultMetaOf } from './lib/events.mjs';
 import { deriveSegments, segmentStats, segmentForSeq, gainRatio } from './lib/segments.mjs';
 import { extractSnapshot, renderSnapshot, maybeSemanticSnapshot, bypassCount, resetBypassCount, writeSnapshot, listSnapshots } from './lib/checkpoint.mjs';
 import { pressureLineText, tierPromptText, hardPromptText, successionPromptText, successionBlockText, successionCeilingText, roiAdviceText, rubricText } from './lib/inject.mjs';
@@ -368,6 +368,51 @@ const noToolCall = {
 eq('末节点无 tool-call 时全量范围返回 null',
   selectFullRange(noToolCall, { totalTokens: 3000, nodes: [1, 2, 3].map((seq) => ({ seq, tokens: 1000 })) }), null);
 
+// 压缩后原文窗口：整轮取最近 N 轮，只留 user/assistant 文本块，字数硬上限。
+const keepEvents = [
+  { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: '用户一' }], source: { kind: 'user' } } },
+  { seq: 2, type: 'assistant/message', data: { message: { content: [
+    { type: 'reasoning', text: '推理不应出现' },
+    { type: 'text', text: '助手一' },
+    { type: 'tool-call', id: 'c1', name: 'read', arguments: '{}' },
+  ] } } },
+  { seq: 3, type: 'tool/result', data: { message: { content: [{ type: 'text', text: '工具结果不应出现' }] } } },
+  { seq: 4, type: 'user/message', data: { content: [{ type: 'text', text: '插件注入' }], source: { kind: 'dsh-handover' } } },
+  { seq: 5, type: 'user/message', data: { content: [{ type: 'text', text: '用户二' }], source: { kind: 'user' } } },
+  { seq: 6, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '助手二' }] } } },
+  { seq: 7, type: 'user/message', data: { content: [{ type: 'text', text: '用户三' }], source: { kind: 'user' } } },
+  { seq: 8, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '助手三' }] } } },
+];
+eq('原文窗口按用户消息分轮', turnsOf(keepEvents).length, 3);
+const keepWin = renderKeptTurns(keepEvents, { turns: 2, maxChars: 4000 });
+check('原文窗口取最近 N 轮', keepWin.keptTurns === 2 && keepWin.text.indexOf('用户二') !== -1
+  && keepWin.text.indexOf('助手三') !== -1 && keepWin.text.indexOf('用户一') === -1, keepWin.text);
+check('原文窗口剔除推理、工具调用与工具结果', keepWin.text.indexOf('推理') === -1
+  && keepWin.text.indexOf('工具结果') === -1 && keepWin.text.indexOf('tool-call') === -1, keepWin.text);
+check('原文窗口跳过插件注入消息', keepWin.text.indexOf('插件注入') === -1, keepWin.text);
+check('原文窗口抬头', keepWin.text.indexOf('最近 2 轮对话原文（只作脉络参考，结论以胶囊与交接为准）') === 0, keepWin.text.slice(0, 80));
+const fullKeepWin = renderKeptTurns(keepEvents, { turns: 3, maxChars: 4000 });
+const tightWin = renderKeptTurns(keepEvents, { turns: 3, maxChars: fullKeepWin.chars - 1 });
+check('原文窗口超限从最旧轮整轮丢弃', tightWin.droppedTurns >= 1 && tightWin.text.length <= fullKeepWin.chars - 1
+  && tightWin.text.indexOf('用户一') === -1 && tightWin.text.indexOf('助手三') !== -1, JSON.stringify(tightWin));
+const clipWin = renderKeptTurns([{ type: 'user/message', data: { content: [{ type: 'text', text: '长'.repeat(500) }], source: { kind: 'user' } } }], { turns: 1, maxChars: 100 });
+check('原文窗口末轮超限截断并标注且不超上限', clipWin.truncated === true && clipWin.text.length <= 100
+  && clipWin.text.indexOf('已截断') !== -1, JSON.stringify(clipWin));
+eq('keepTurns=0 不生成窗口', renderKeptTurns(keepEvents, { turns: 0, maxChars: 4000 }).text, '');
+eq('请求轮数大于现有轮数取全部', renderKeptTurns(keepEvents, { turns: 9, maxChars: 4000 }).keptTurns, 3);
+const hostReminder = { seq: 9, type: 'user/message', data: { content: [{ type: 'text', text: '宿主提醒不应出现' }], source: { kind: 'runtime-context' } } };
+eq('原文窗口跳过宿主注入消息且不另起一轮', turnsOf(keepEvents.concat([hostReminder])).length, 3);
+check('原文窗口末尾不被宿主提醒覆盖', renderKeptTurns(keepEvents.concat([hostReminder]), { turns: 1, maxChars: 4000 }).text.indexOf('宿主提醒') === -1);
+const v3Tool = { seq: 1, type: 'tool/result', data: { message: { role: 'user', content: [{ type: 'tool-result', toolCallId: 'c9', isError: true, content: [{ type: 'text', text: '旧版工具输出' }] }] } } };
+eq('旧版 tool-result 块可抽出正文', visibleTextOf(v3Tool), '旧版工具输出');
+eq('当前 tool-result 形状仍可抽出正文', visibleTextOf({ seq: 2, type: 'tool/result', data: { message: { content: [{ type: 'text', text: '当前工具输出' }] } } }), '当前工具输出');
+eq('旧版 tool-result 块可取调用 id 与失败标记', JSON.stringify(toolResultMetaOf(v3Tool)), JSON.stringify({ callId: 'c9', isError: true }));
+eq('当前 tool-result 形状可取调用 id 与失败标记',
+  JSON.stringify(toolResultMetaOf({ type: 'tool/result', data: { message: { toolCallId: 'c8', isError: true, content: [{ type: 'text', text: 'x' }] } } })),
+  JSON.stringify({ callId: 'c8', isError: true }));
+eq('system/message 不进可见对话文本（旧形状）', visibleTextOf({ type: 'system/message', data: { content: [{ type: 'text', text: '系统提示' }] } }), '');
+eq('system/message 不进可见对话文本（当前形状）', visibleTextOf({ type: 'system/message', data: { message: { content: [{ type: 'text', text: '系统提示' }] } } }), '');
+
 const rFallback = selectCompactionRange(bigRange.session, bigRange.measurement, Object.assign({}, PLAN, { full: true }));
 eq('全量不成立时回退尾部策略', rFallback && rFallback.start + '-' + rFallback.end, '2-55');
 
@@ -533,6 +578,17 @@ eq('缺 compactRegion 时带证据停止', missingCode, INLINE_UNAVAILABLE);
   const capsuleNow = pendingResult.st.pendingMessages[0].text;
   check('胶囊回执写待下一轮校准', capsuleNow.indexOf('压缩后 待下一轮校准') !== -1, capsuleNow);
   check('胶囊回执不填缩减比例', capsuleNow.indexOf('缩减 未核') !== -1, capsuleNow);
+  store = { compactions: 0, pendingMessages: [], roiHistory: [] };
+  const keepStore = pendingEngine.afterCompact('session-keep', 'assistant', {
+    status: 'ok', tokensBefore: 100, tokensAfter: null,
+    result: { shadowedTokenCount: 50 }, range: { start: 1, end: 2 },
+  }, {
+    source: 'assistant', capsuleBody: '目标：x',
+    keepWindow: '最近 1 轮对话原文（只作脉络参考，结论以胶囊与交接为准）\n用户：x',
+    keepWindowMeta: { keptTurns: 1, droppedTurns: 0, truncated: false, chars: 40 },
+  });
+  check('原文窗口与胶囊同点注入', keepStore.st.pendingMessages.map((m) => m.kind).join(',') === 'post-compact,keep-turns',
+    JSON.stringify(keepStore.st.pendingMessages.map((m) => m.kind)));
 }
 
 const engineSrc = fs.readFileSync(new URL('./lib/engine.mjs', import.meta.url), 'utf8');
@@ -555,6 +611,7 @@ eq('默认收益下限 0.30', dflt.roiFloor, 0.30);
 eq('默认锚点上限 1500', dflt.anchorMaxTokens, 1500);
 eq('默认胶囊上限 4600', dflt.capsuleMaxChars, 4600);
 eq('默认助手线全量压缩', dflt.fullCompact, true);
+eq('默认原文窗口上限 4000', dflt.keepTurnsMaxChars, 4000);
 eq('默认约束上限 8', dflt.constraintMax, 8);
 eq('边界压缩配置已移除', dflt.boundaryCompact, undefined);
 eq('宿主兜底线保持 0.8', dflt.hostSummaryRatio, 0.8);
@@ -571,7 +628,7 @@ eq('水位未知', D({ used: null }).action, 'unknown');
 
 /* ---------------- 注入文本 ---------------- */
 
-eq('整理线提示文案', tierPromptText('soft', prof), '上下文 92K/200K（46%）。3 档 70K/100K/130K。已过整理线，可择机压缩。压缩前把当前任务做到合适断点。胶囊按标准写 6 项：目标、已定方案、下一步、易错点、需遵守的约束原文、需保留的原文位置。随后调用 ho_handover(action="compact", capsule=…)。可压：边界已到；缓压：推导未落盘或有错在追。');
+eq('整理线提示文案', tierPromptText('soft', prof), '上下文 92K/200K（46%）。3 档 70K/100K/130K。已过整理线，可择机压缩。压缩前把当前任务做到合适断点。胶囊按标准写 6 项：目标、已定方案、下一步、易错点、需遵守的约束原文、需保留的原文位置。可传 keepTurns=N 保留最近 N 轮原文。传了 keepTurns 时，胶囊仍按 6 项写。窗口已覆盖的近期最终回复可略写，篇幅放在窗口不含的过程与结论，例如工具调用异常。随后调用 ho_handover(action="compact", capsule=…)，需要时带 keepTurns=N。可压：边界已到；缓压：推导未落盘或有错在追。');
 check('建议线提示写尽快', /尽快/.test(tierPromptText('advise', prof)), tierPromptText('advise', prof));
 eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K（46%），已到强制线 130K。插件将立即执行压缩。');
 // 三类到线文案都要求先到断点：压缩两档写「压缩前」，次数满写「换任前」。
@@ -668,6 +725,7 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
     check(roleName + '：条款禁止凭记忆、摘要与胶囊代行', /不得据它执行/.test(text) && /不得以摘要或胶囊代行正文/.test(text));
     check(roleName + '：条款禁止以已读过为由跳过', /不得以「已读过」为由跳过重读/.test(text));
     check(roleName + '：条款落在「六、按需取用」节内', text.indexOf('六、按需取用') < text.indexOf('硬性重读'), text.slice(text.indexOf('六、按需取用'), text.indexOf('六、按需取用') + 120));
+    check(roleName + '：提示段写明胶囊与原文窗口分工', /窗口已覆盖的近期最终回复可略写/.test(text) && /窗口不含的过程与结论/.test(text));
   }
   const manualRule = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'templates', 'Runtime_Manual.md'), 'utf8');
   check('运行时手册写明硬性重读一节', /### 1\.1 硬性重读/.test(manualRule));
@@ -675,6 +733,7 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
   check('运行时手册与提示段同一口径：按原索引重新读取正文', /按原索引重读正文/.test(manualRule));
   check('运行时手册与提示段同一口径：3 类索引机制', /rules-read[\s\S]*rules\/` 与 `templates\//.test(manualRule) && /各条指针指向的正文/.test(manualRule));
   check('运行时手册与提示段同一口径：不得凭记忆、摘要与胶囊代行', /不得据压缩前的记忆执行/.test(manualRule) && /不得以摘要或胶囊代行正文/.test(manualRule));
+  check('运行时手册与提示段同一口径：胶囊与原文窗口分工', /窗口已覆盖的近期最终回复可略写/.test(manualRule) && /窗口不含的过程与结论/.test(manualRule));
 }
 check('rubric 不超过 220 字', rubricText().length <= 220, String(rubricText().length));
 check('rubric 含 fire 四条', /子任务完成/.test(rubricText()) && /即将切换阶段/.test(rubricText())
@@ -1618,6 +1677,24 @@ check('布局缺省时两轴相同', layoutOf({ role: 'project', project: 'P' })
   check('显式 direct：旧体系进备份', dirE.migrated === 'direct' && !isFile(path.join(axWs, '_Misc', 'tasks', 'SE', 'Handover.md')), JSON.stringify({ m: dirE.migrated }));
   check('显式 direct：新位置为空目录', isDir(path.join(axWs, '_Project_Meta', 'SE')) && !isFile(path.join(axWs, '_Project_Meta', 'SE', 'Handover.md')));
 
+  // HD-001：目标已就位时直接改名，不生成 pending，旧目录不重建。
+  const S_HD = 'session-axis-hd001';
+  const hdOld = mkTask('HD1');
+  await axAssembly.applyRole({ sessionId: S_HD, role: 'misc', task: 'HD1', wake: false });
+  fs.rmSync(hdOld, { recursive: true, force: true });
+  const hdNew = path.join(axWs, '_Misc', 'tasks', 'HD2');
+  fs.mkdirSync(hdNew, { recursive: true });
+  fs.writeFileSync(path.join(hdNew, 'Handover.md'), '# 已在新位' + NL2, 'utf8');
+  const hdRen = await axAssembly.applyRole({ sessionId: S_HD, role: 'misc', task: 'HD2', wake: false });
+  const entHD = readRoles(axCfg).sessions[S_HD];
+  check('HD-001：目标目录已非空时直接改名', hdRen.ok === true && hdRen.pending === false && !entHD.pending
+    && entHD.layout === 'misc' && entHD.layoutName === 'HD2',
+    JSON.stringify({ p: hdRen.pending, e: entHD.pending, n: entHD.layoutName }));
+  check('HD-001：交接与体系注册解析到新目录',
+    handoverPathFor(axWs, resolveRole({ cfg: axCfg, sessionId: S_HD })).path === path.join(hdNew, 'Handover.md')
+    && registryRelPath(resolveRole({ cfg: axCfg, sessionId: S_HD })) === path.join('_Misc', 'tasks', 'HD2', 'System.md'));
+  check('HD-001：旧目录不被重建', !isDir(hdOld));
+
   // 四之二、两步设定：确认设置只存档，唤醒补投原文；同类别改名走迁移。
   const ntCfg = { workspaceRoot: axWs, rolesPath: path.join(axWs, 'roles-notice.json'), roleGating: 'off' };
   const ntSent = [];
@@ -1869,6 +1946,36 @@ eq('胶囊渲染参考上限 4600', CAPSULE_RENDER_MAX_CHARS, 4600);
   calls.source = 'mechanism';
   const mechResult = await compactTool.execute({ action: 'compact', capsule: '目标：机制' }, exec);
   check('compact 回告机制兜底来源', /胶囊来源：机制兜底/.test(mechResult.text), mechResult.text);
+}
+{
+  let compactCalls = 0;
+  const gateEnv = {
+    cfg: { capsuleMaxChars: 4600, anchorMaxTokens: 1500 },
+    assistantCompact: async () => { compactCalls += 1; return { ok: true }; },
+  };
+  const gateTool = pmHandoverTool(gateEnv);
+  const neg = await gateTool.execute({ action: 'compact', capsule: '目标：x', keepTurns: -1 }, exec);
+  check('compact 拒绝负 keepTurns 且不压缩', compactCalls === 0 && /keepTurns/.test(neg.text)
+    && /非负整数/.test(neg.text), neg.text);
+  const frac = await gateTool.execute({ action: 'compact', capsule: '目标：x', keepTurns: 1.5 }, exec);
+  check('compact 拒绝小数 keepTurns 且不压缩', compactCalls === 0 && /非负整数/.test(frac.text), frac.text);
+  let passed = null;
+  const passEnv = {
+    cfg: { capsuleMaxChars: 4600, anchorMaxTokens: 1500 },
+    assistantCompact: async (e, opts) => {
+      passed = opts;
+      return {
+        ok: true, tokensBefore: 100000, tokensAfter: null, roi: null, anchorPath: 'E:/a.md',
+        capsuleSource: 'assistant', capsuleBodyChars: opts.capsule.length, remaining: 3, mode: opts.mode,
+        keepTurnsRequested: opts.keepTurns, keepTurnsKept: 2, keepTurnsDropped: 1,
+        keepTurnsTruncated: false, keepTurnsChars: 90,
+      };
+    },
+  };
+  const res = await pmHandoverTool(passEnv).execute({ action: 'compact', capsule: '目标：x', keepTurns: 2 }, exec);
+  check('compact 透传 keepTurns', passed && passed.keepTurns === 2, JSON.stringify(passed));
+  check('compact 回告保留原文', /已注入最近 2 轮（90 字）/.test(res.text)
+    && /超上限丢弃 1 轮/.test(res.text), res.text);
 }
 {
   // 压缩后读数未知：回执写「待下一轮校准」，不填数字，并提示不要拿回执当水位。

@@ -80,13 +80,16 @@ export function eventSourceOf(sessionId, exec) {
   return { records: [], source: 'none', logPath: '' };
 }
 
-/** 取一条事件里的可见文本（不含思维链）。 */
+/**
+ * 取一条事件里的可见对话文本（不含思维链与系统提示）。
+ * system/message 是系统提示，不是对话文本：压缩遮蔽、召回语料与约束抽取都不计入。
+ */
 export function visibleTextOf(event) {
   const e = event || {};
   const parts = [];
   const push = (v) => { if (typeof v === 'string' && v) parts.push(v); };
   try {
-    if (e.type === 'user/message' || e.type === 'system/message') {
+    if (e.type === 'user/message') {
       for (const c of (Array.isArray(e.data && e.data.content) ? e.data.content : [])) {
         if (c && c.type === 'text') push(c.text);
       }
@@ -99,7 +102,15 @@ export function visibleTextOf(event) {
     } else if (e.type === 'tool/result') {
       const msg = e.data && e.data.message ? e.data.message : null;
       const blocks = msg && Array.isArray(msg.content) ? msg.content : [];
-      for (const c of blocks) if (c && c.type === 'text') push(c.text);
+      for (const c of blocks) {
+        if (!c) continue;
+        if (c.type === 'text') push(c.text);
+        else if (c.type === 'tool-result' && Array.isArray(c.content)) {
+          // 旧版会话日志（v3）把工具结果包在 tool-result 块里，正文在它的 content 数组。
+          // 不展开这层，旧会话的 recall、胶囊与分段估算都会把工具输出读成空。
+          for (const inner of c.content) if (inner && inner.type === 'text') push(inner.text);
+        }
+      }
     } else if (e.type === 'compaction/summary') {
       const blocks = e.data && Array.isArray(e.data.summary) ? e.data.summary : [];
       for (const c of blocks) if (c && c.type === 'text') push(c.text);
@@ -108,6 +119,22 @@ export function visibleTextOf(event) {
     }
   } catch { /* 结构异常时按空文本处理 */ }
   return parts.join(String.fromCharCode(10));
+}
+
+/**
+ * 取工具结果的调用 id 与失败标记。当前日志挂在 message 上；旧版 v3 日志
+ * 包在 content 里的 tool-result 块上，取不到时回落到该块。
+ * @param {object} event tool/result 事件
+ * @returns {{callId:string, isError:boolean}}
+ */
+export function toolResultMetaOf(event) {
+  const msg = event && event.data && event.data.message ? event.data.message : null;
+  const blocks = msg && Array.isArray(msg.content) ? msg.content : [];
+  const wrapped = blocks.find((c) => c && c.type === 'tool-result') || null;
+  return {
+    callId: String((msg && msg.toolCallId) || (wrapped && wrapped.toolCallId) || ''),
+    isError: !!((msg && msg.isError === true) || (wrapped && wrapped.isError === true)),
+  };
 }
 
 /** 把 tool-call 的 id 映射到工具名与参数（跨事件，需先扫一遍）。 */
@@ -161,12 +188,11 @@ export function collectSignals(records, opts) {
       if (text) userMessages.push({ seq: e.seq, time: e.time, text });
       if (/里程碑|阶段性完成|收尾|交付/.test(text)) milestones.push({ seq: e.seq, time: e.time, text: text.slice(0, 200) });
     } else if (e.type === 'tool/result') {
-      const msg = e.data && e.data.message ? e.data.message : null;
-      if (msg && msg.isError === true) {
-        const callId = String(msg.toolCallId || '');
-        const call = calls.get(callId);
+      const meta = toolResultMetaOf(e);
+      if (meta.isError) {
+        const call = calls.get(meta.callId);
         failures.push({
-          seq: e.seq, time: e.time, tool: call ? call.name : '', callId,
+          seq: e.seq, time: e.time, tool: call ? call.name : '', callId: meta.callId,
           text: visibleTextOf(e).slice(0, 400),
         });
       }

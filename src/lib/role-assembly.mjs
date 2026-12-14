@@ -275,6 +275,36 @@ export function createRoleAssembly(runtime) {
   }
 
   /**
+   * 目标布局是否已经就位（HD-001）。
+   * 迁移前置检查会因「目标目录非空」或「名册已有同名」报错；这 2 种情形下文件已经在新位，
+   * 再留 pending 只会永远无法了结。判定用的目录与 identity.mjs 的 preflightMigrate 同源，
+   * 两边口径不一致会让一条路径放行、另一条路径阻断。
+   */
+  function targetLayoutInPlace(ws, role, newName, sid) {
+    const live = (dir) => {
+      try {
+        if (!fs.statSync(dir).isDirectory()) return false;
+        // preflightMigrate 不把 .bak 算作占用，这里也要一致。
+        return fs.readdirSync(dir).some((n) => !/\.bak$/i.test(n));
+      } catch { return false; }
+    };
+    if (role === 'misc') {
+      if (live(path.join(ws, '_Misc', 'tasks', newName))) return true;
+    } else if (role === 'project') {
+      // 项目库与元数据 2 处都在新位才算已就位；只有其中 1 处时不能跳过迁移，
+      // 否则另一处会留在旧名下，会话表面改名成功却丢了一半路径。
+      if (live(path.join(ws, 'Projects', newName, newName + '库'))
+        && live(path.join(ws, '_Project_Meta', newName))) return true;
+    }
+    try {
+      // 名册键只按名字，跨类别同名时旧世系也挂在这个键上，所以必须核对类别。
+      const lin = loadOffice(ws).lineages[lineageKeyOf(role, role === 'project' ? newName : '', role === 'misc' ? newName : '')];
+      if (lin && String(lin.kind || '') === role && lin.current && String(lin.current.sessionId) === String(sid)) return true;
+    } catch { /* 读不到名册时只看目录 */ }
+    return false;
+  }
+
+  /**
    * 设置角色：写入角色表，需要时完成身份互转。
    * 存活会话当场更换提示段，随后投递首轮指令。
    */
@@ -361,10 +391,18 @@ export function createRoleAssembly(runtime) {
     const identityChanged = prevRole !== role || prevProject !== project || prevTask !== task;
     const interConvert = scopedPrev && scopedNext && identityChanged;
     if (prevPending && sameIdentity) {
-      // 重复设定同一身份：沿用未处理的迁移，不把布局当成已迁。
-      layout = String(before.layout || '');
-      layoutName = String(before.layoutName || '');
-      pending = prevPending;
+      const curName = role === 'project' ? project : task;
+      if (targetLayoutInPlace(ws, role, curName, sid)) {
+        // 既有 pending 的目标已就位：这次重新设定直接落到新布局并清掉 pending（HD-001）。
+        layout = role;
+        layoutName = curName;
+        inPlace = true;
+      } else {
+        // 重复设定同一身份：沿用未处理的迁移，不把布局当成已迁。
+        layout = String(before.layout || '');
+        layoutName = String(before.layoutName || '');
+        pending = prevPending;
+      }
     } else if (interConvert) {
       const newName = role === 'project' ? project : task;
       const lay = layoutOf({ role: prevRole, project: prevProject, task: prevTask, layout: before.layout, layoutName: before.layoutName });
@@ -374,6 +412,11 @@ export function createRoleAssembly(runtime) {
         // 目标类别与当前布局同类同名：文件已经在位，不迁移，也不留待确认。
         layout = layKind;
         layoutName = layName;
+        inPlace = true;
+      } else if (targetLayoutInPlace(ws, role, newName, sid)) {
+        // 目标已就位：文件已经在新布局，直接改名，不生成 pending，也不搬移（HD-001）。
+        layout = role;
+        layoutName = newName;
         inPlace = true;
       } else if (mode === 'ask') {
         // 先问后迁：文件零移动，只把新身份与旧布局分别记下。改名同样先问，不直接搬移。

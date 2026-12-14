@@ -38,22 +38,31 @@ function snapshotDirs(ws, dirs, dirOpt) {
   const made = [];
   const bin = sevenZipBin();
   let usedDir = false;
-  for (const item of dirs || []) {
-    const abs = String(item.abs || '');
-    if (!abs || !isDir(abs)) continue;
-    usedDir = true;
-    fs.mkdirSync(dir, { recursive: true });
-    const name = String(item.name || path.basename(abs));
-    if (bin) {
-      const out = path.join(dir, name + '.7z');
-      const r = pack7z(bin, out, abs);
-      if (r.code !== 0) throw new Error('快照失败（7-Zip，' + name + '）：' + r.out);
-      made.push(out);
-    } else {
-      const out = path.join(dir, name + '.tar.gz');
-      packDirTarGz(abs, out);
-      made.push(out);
+  const hadDir = fs.existsSync(dir);
+  try {
+    for (const item of dirs || []) {
+      const abs = String(item.abs || '');
+      if (!abs || !isDir(abs)) continue;
+      usedDir = true;
+      fs.mkdirSync(dir, { recursive: true });
+      const name = String(item.name || path.basename(abs));
+      if (bin) {
+        const out = path.join(dir, name + '.7z');
+        made.push(out);
+        const r = pack7z(bin, out, abs);
+        if (r.code !== 0) throw new Error('快照失败（7-Zip，' + name + '）：' + r.out);
+      } else {
+        const out = path.join(dir, name + '.tar.gz');
+        made.push(out);
+        packDirTarGz(abs, out);
+      }
     }
+  } catch (e) {
+    // 打包失败时清掉本次写出的半成品与新建的时间戳目录：迁移还没移动文件，
+    // 残留的空目录会被下一次迁移误认成一份快照，也让人分不清是哪一次失败。
+    for (const f of made) { try { fs.rmSync(f, { force: true }); } catch { /* 清理失败不掩盖原错误 */ } }
+    if (!hadDir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 清理失败不掩盖原错误 */ } }
+    throw e;
   }
   return { dir: usedDir ? dir : '', made };
 }

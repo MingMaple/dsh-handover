@@ -65,7 +65,7 @@ export function tierPromptText(level, profile) {
   const call = level === 'advise'
     ? '已过建议线，宜尽快择机压缩。'
     : '已过整理线，可择机压缩。';
-  const steps = '压缩前把当前任务做到合适断点。胶囊按标准写 6 项：目标、已定方案、下一步、易错点、需遵守的约束原文、需保留的原文位置。随后调用 ho_handover(action="compact", capsule=…)。';
+  const steps = '压缩前把当前任务做到合适断点。胶囊按标准写 6 项：目标、已定方案、下一步、易错点、需遵守的约束原文、需保留的原文位置。可传 keepTurns=N 保留最近 N 轮原文。传了 keepTurns 时，胶囊仍按 6 项写。窗口已覆盖的近期最终回复可略写，篇幅放在窗口不含的过程与结论，例如工具调用异常。随后调用 ho_handover(action="compact", capsule=…)，需要时带 keepTurns=N。';
   const summary = '可压：边界已到；缓压：推导未落盘或有错在追。';
   return head + bands + call + steps + summary;
 }

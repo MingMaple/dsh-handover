@@ -15,6 +15,7 @@ export const DEFAULTS = {
   keepMinMessages: 20,          // 保留尾部至少覆盖最近多少条表面消息
   minKeepTokens: 8000,          // 保留尾部 token 下限
   fullCompact: true,            // 助手线全量压缩：true 压到当前步之前；false 退回保留尾部策略
+  keepTurnsMaxChars: 4000,      // 压缩后保留最近若干轮原文的字数上限（0 关闭）
   roiFloor: 0.30,               // 压缩收益下限：连续低于此值即建议换任
   anchorMaxTokens: 1500,       // 锚点总长参考上限（超限只报告，不裁剪）
   capsuleMaxChars: 4600,       // 胶囊渲染后参考上限（超限只报告，不裁剪）

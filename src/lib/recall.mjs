@@ -3,7 +3,7 @@
  * 索引只在内存中构建，不落盘；原文一律来自会话日志。
  */
 import vm from 'node:vm';
-import { visibleTextOf, toolCallMap } from './events.mjs';
+import { visibleTextOf, toolCallMap, toolResultMetaOf } from './events.mjs';
 import { deriveSegments, segmentForSeq } from './segments.mjs';
 import { estimateTokens } from './facts.mjs';
 
@@ -55,10 +55,10 @@ function docsFrom(list, calls, base) {
     let isError = false;
     let turn = null;
     if (type === 'tool/result') {
-      const msg = r.data && r.data.message ? r.data.message : null;
-      const call = msg ? calls.get(String(msg.toolCallId || '')) : null;
+      const meta = toolResultMetaOf(r);
+      const call = calls.get(meta.callId);
       tool = call ? call.name : '';
-      isError = !!(msg && msg.isError === true);
+      isError = meta.isError;
       turn = r.data && typeof r.data.turn === 'number' ? r.data.turn : null;
     } else if (type === 'assistant/message') {
       turn = r.data && typeof r.data.turn === 'number' ? r.data.turn : null;
@@ -93,10 +93,10 @@ export function aroundEvents(records, seq, n) {
     let tool = '';
     let isError = false;
     if (type === 'tool/result') {
-      const msg = r.data && r.data.message ? r.data.message : null;
-      const call = msg ? calls.get(String(msg.toolCallId || '')) : null;
+      const meta = toolResultMetaOf(r);
+      const call = calls.get(meta.callId);
       tool = call ? call.name : '';
-      isError = !!(msg && msg.isError === true);
+      isError = meta.isError;
     }
     events.push({
       seq: typeof r.seq === 'number' ? r.seq : i,

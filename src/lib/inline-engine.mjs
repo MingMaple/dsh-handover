@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { projCacheDir, readSelfPressure } from './sessions.mjs';
 import { appendRunLog } from './runlog.mjs';
 import { createSkipLogger } from './skip-log.mjs';
-import { compactInTurn, INLINE_UNAVAILABLE, INLINE_NO_METER } from './engine.mjs';
+import { compactInTurn, renderKeptTurns, INLINE_UNAVAILABLE, INLINE_NO_METER } from './engine.mjs';
 import { compactionStateOf, logRecordsOf } from './events.mjs';
 import { judgeTrigger } from './triggers.mjs';
 import { pressureLineText, tierPromptText, hardPromptText, successionPromptText, successionBlockText, successionCeilingText, rotationNoticeText, roiAdviceText } from './inject.mjs';
@@ -185,6 +185,17 @@ export function createInlineEngine(runtime) {
       noteInline('capsule over render budget ' + sid + ' chars=' + capsuleRawChars + ' limit=' + capsuleLimit);
     }
     st.pendingMessages.push({ kind: 'post-compact', text: capsuleText });
+    // 原文窗口紧跟胶囊注入：独立一条待注入消息，避免挤占胶囊的渲染预算。
+    const keepWindow = typeof e.keepWindow === 'string' ? e.keepWindow.trim() : '';
+    if (keepWindow) {
+      const meta = e.keepWindowMeta && typeof e.keepWindowMeta === 'object' ? e.keepWindowMeta : {};
+      st.pendingMessages.push({ kind: 'keep-turns', text: keepWindow });
+      noteInline('keep window ' + sid
+        + ' kept=' + (Number(meta.keptTurns) || 0)
+        + ' dropped=' + (Number(meta.droppedTurns) || 0)
+        + ' truncated=' + (meta.truncated === true ? 'yes' : 'no')
+        + ' chars=' + (Number(meta.chars) || keepWindow.length));
+    }
     const prompted = Number(st.succession && st.succession.promptedCount) || 0;
     if (st.compactions >= max && prompted < st.compactions) {
       st.succession = { promptedCount: st.compactions, promptedAt: Date.now() };
@@ -527,6 +538,7 @@ export function createInlineEngine(runtime) {
       try { fs.mkdirSync(path.dirname(anchorPath), { recursive: true }); anchorWritable = true; } catch { anchorWritable = false; }
     }
     const mode = a.mode === 'aggressive' || a.mode === 'minimal' ? a.mode : 'auto';
+    const keepTurns = Number.isFinite(a.keepTurns) && a.keepTurns > 0 ? Math.floor(a.keepTurns) : 0;
     const shadowTarget = mode === 'aggressive' ? 0.70 : mode === 'minimal' ? 0.40 : (Number(cfg.shadowTarget) || 0.55);
     const gate = judgeAssistantCompact({
       sid,
@@ -546,6 +558,19 @@ export function createInlineEngine(runtime) {
       const snap = autoSnapshotFor(sid);
       if (snap) snap.snapshotPath = writeSnapshot(snap).path;
       const anchor = writeAnchorFor(sid, agent.session, a.status);
+      // 原文窗口必须在压缩前读取：压缩后日志正文可能已被摘要置换。
+      let keepWindow = null;
+      if (keepTurns > 0) {
+        try {
+          keepWindow = renderKeptTurns(logRecordsOf(sid) || [], {
+            turns: keepTurns,
+            maxChars: Number(cfg.keepTurnsMaxChars) || 0,
+          });
+        } catch (e) {
+          keepWindow = null;
+          noteInline('keep window failed ' + sid + ': ' + msgOf(e));
+        }
+      }
       const r = await compactInTurn(ctx, agent, cfg, signalOf(exec), {
         full: cfg.fullCompact !== false,
         shadowTarget,
@@ -554,6 +579,8 @@ export function createInlineEngine(runtime) {
         mode,
       });
       if (r && r.status === 'ok') {
+        const windowOk = !!(keepWindow && keepWindow.text);
+        if (keepTurns > 0 && !windowOk) noteInline('keep window empty ' + sid + ' requested=' + keepTurns);
         const compacted = afterCompact(sid, 'assistant', r, {
           session: agent.session,
           anchor: anchor.sections,
@@ -561,6 +588,14 @@ export function createInlineEngine(runtime) {
           source: 'assistant',
           capsuleBody: capsule,
           dropped: anchor.dropped || null,
+          keepWindow: windowOk ? keepWindow.text : '',
+          keepWindowMeta: windowOk ? {
+            requestedTurns: keepTurns,
+            keptTurns: keepWindow.keptTurns,
+            droppedTurns: keepWindow.droppedTurns,
+            truncated: keepWindow.truncated,
+            chars: keepWindow.chars,
+          } : null,
         });
         const after = readState(sid) || {};
         const max = Number(cfg.maxCompactionsPerSession) || 4;
@@ -582,6 +617,11 @@ export function createInlineEngine(runtime) {
           capsuleOverBudget: compacted.capsuleOver,
           remaining: Math.max(0, max - (Number(after.compactions) || 0)),
           mode,
+          keepTurnsRequested: keepTurns,
+          keepTurnsKept: windowOk ? keepWindow.keptTurns : 0,
+          keepTurnsDropped: windowOk ? keepWindow.droppedTurns : 0,
+          keepTurnsTruncated: !!(windowOk && keepWindow.truncated),
+          keepTurnsChars: windowOk ? keepWindow.chars : 0,
         };
       }
       noteInline('inline compact skipped ' + sid + ' reason=' + (r && r.reason ? r.reason : (r && r.status ? r.status : 'unknown')));

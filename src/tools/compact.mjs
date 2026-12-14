@@ -33,10 +33,20 @@ function capsuleOverText(chars) {
   ].join(NL);
 }
 
+/** 保留轮数不合法时的回告：拒绝压缩，不做猜测。 */
+function keepTurnsInvalidText(value) {
+  const shown = typeof value === 'string' ? value
+    : (typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value));
+  return [
+    '现象：压缩未执行。原因：`keepTurns` 须为非负整数，收到 `' + shown + '`。',
+    '处置：传入 0 或正整数后重试。',
+  ].join(NL);
+}
+
 /**
  * @param {object} env 插件环境（提供 assistantCompact）
  * @param {object} exec 工具执行上下文
- * @param {{reason?:string, mode?:string, status?:string, capsule?:string}} args
+ * @param {{reason?:string, mode?:string, status?:string, capsule?:string, keepTurns?:number}} args
  * @returns {Promise<string>} 中文结果
  */
 export async function assistantCompact(env, exec, args) {
@@ -46,6 +56,14 @@ export async function assistantCompact(env, exec, args) {
   if (!capsule) return capsuleMissingText();
   if (capsule.length > CAPSULE_MAX_CHARS) return capsuleOverText(capsule.length);
   const mode = a.mode === 'aggressive' || a.mode === 'minimal' ? a.mode : 'auto';
+  let keepTurns = 0;
+  if (a.keepTurns !== undefined && a.keepTurns !== null) {
+    if (typeof a.keepTurns !== 'number' || !Number.isFinite(a.keepTurns)
+      || Math.floor(a.keepTurns) !== a.keepTurns || a.keepTurns < 0) {
+      return keepTurnsInvalidText(a.keepTurns);
+    }
+    keepTurns = a.keepTurns;
+  }
   if (typeof env.assistantCompact !== 'function') {
     return ['现象：轮内压缩入口不可用。原因：插件未装配 assistantCompact。', '处置：重启 DSH 后重试。'].join(NL);
   }
@@ -54,6 +72,7 @@ export async function assistantCompact(env, exec, args) {
     mode,
     status: typeof a.status === 'string' ? a.status : '',
     capsule,
+    keepTurns,
   });
   const out = [];
   if (r && r.ok === true) {
@@ -84,6 +103,20 @@ export async function assistantCompact(env, exec, args) {
     out.push('胶囊来源：' + (source === 'assistant'
       ? '助手自述（' + numText(r.capsuleBodyChars !== undefined ? r.capsuleBodyChars : capsule.length) + ' 字）'
       : '机制兜底') + '。');
+    const requested = typeof r.keepTurnsRequested === 'number' && r.keepTurnsRequested > 0
+      ? Math.floor(r.keepTurnsRequested) : 0;
+    if (requested > 0) {
+      const kept = Math.max(0, Number(r.keepTurnsKept) || 0);
+      if (kept > 0) {
+        const drops = Math.max(0, Number(r.keepTurnsDropped) || 0);
+        out.push('保留原文：已注入最近 ' + kept + ' 轮（' + numText(r.keepTurnsChars) + ' 字）'
+          + (requested > kept ? '；请求 ' + requested + ' 轮' : '')
+          + (drops > 0 ? '，超上限丢弃 ' + drops + ' 轮' : '')
+          + (r.keepTurnsTruncated === true ? '，剩余一轮已截断' : '') + '。');
+      } else {
+        out.push('保留原文：未注入（请求 ' + requested + ' 轮，没有可用的用户与助手文本）。');
+      }
+    }
     out.push('剩余次数：' + numText(r.remaining) + ' 次。');
     if (reason) out.push('原因：' + reason + '。');
     out.push('按胶囊继续当前任务；需要历史原文时按需召回，不读旧交接全文。');

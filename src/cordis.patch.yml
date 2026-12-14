@@ -15,6 +15,7 @@
         keepMinMessages: 20
         minKeepTokens: 8000
         fullCompact: true
+        keepTurnsMaxChars: 4000
         roiFloor: 0.30
         anchorMaxTokens: 1500
         capsuleMaxChars: 4600

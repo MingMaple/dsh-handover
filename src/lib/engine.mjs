@@ -251,6 +251,134 @@ function cutPriority(event) {
   return 2;
 }
 
+/* ---------------- 压缩后原文窗口：最近 N 轮 user 与 assistant 文本 ---------------- */
+
+const NL = String.fromCharCode(10);
+const KEEP_TURNS_NOTE = '（只作脉络参考，结论以胶囊与交接为准）';
+
+/**
+ * 注入的上下文消息不算对话轮，也不进原文窗口。
+ * 只有 source.kind === 'user' 是真实用户输入（含 peer 转投的消息）；插件自身与宿主注入的
+ * runtime-context、skill-catalog、agent-instructions、time-context、compact-checkpoint 等都跳过。
+ * 没有 source 的旧日志按对话文本处理。
+ */
+function isInjectedContext(event) {
+  if (!event || event.type !== 'user/message') return false;
+  const d = event && event.data && typeof event.data === 'object' ? event.data : {};
+  const src = d.source || (d.message && d.message.source);
+  if (!src) return false;
+  if (typeof src === 'string') return src !== 'user';
+  if (typeof src.kind !== 'string' || !src.kind) return false;
+  return src.kind !== 'user';
+}
+
+/**
+ * 取一条消息事件的文本块；只认 type === 'text'，剔除推理块与工具调用。
+ * user/message 只读文本块；assistant/message 只读 message.content 里的文本块。
+ */
+function messageTextBlocks(event) {
+  if (!event || typeof event.type !== 'string') return [];
+  const d = event.data && typeof event.data === 'object' ? event.data : {};
+  let content = null;
+  if (event.type === 'user/message') {
+    content = Array.isArray(d.content) ? d.content
+      : (d.message && Array.isArray(d.message.content) ? d.message.content : null);
+  } else if (event.type === 'assistant/message') {
+    content = d.message && Array.isArray(d.message.content) ? d.message.content : null;
+  } else return [];
+  const out = [];
+  for (const block of Array.isArray(content) ? content : []) {
+    if (!block || block.type !== 'text') continue;
+    const text = typeof block.text === 'string' ? block.text.trim() : '';
+    if (text) out.push(text);
+  }
+  return out;
+}
+
+/**
+ * 把会话日志切成轮：一个新 user/message 开一轮，其后的 assistant/message 归入该轮。
+ * 只收文本块；工具结果、推理块、空消息与插件注入消息不进入轮内容。
+ * 首个 user/message 之前的 assistant 消息不属于任何轮。
+ * @param {Array<object>} records 会话日志事件
+ * @returns {Array<{parts:Array<{role:'user'|'assistant', text:string}>}>} 按时间顺序，只含至少一条文本的轮
+ */
+export function turnsOf(records) {
+  const turns = [];
+  let cur = null;
+  for (const r of Array.isArray(records) ? records : []) {
+    if (!r || (r.type !== 'user/message' && r.type !== 'assistant/message')) continue;
+    if (isInjectedContext(r)) continue;
+    const texts = messageTextBlocks(r);
+    if (r.type === 'user/message') {
+      cur = { parts: [] };
+      turns.push(cur);
+    }
+    if (!cur) continue;
+    const role = r.type === 'user/message' ? 'user' : 'assistant';
+    for (const text of texts) cur.parts.push({ role, text });
+  }
+  return turns.filter((t) => t.parts.length > 0);
+}
+
+/**
+ * 渲染压缩后保留的最近 N 轮原文。窗口按整轮选取，从最新轮向前取 N 轮。
+ * 字数上限为硬上限：超限时从最旧轮开始整轮丢弃；只剩一轮仍超限时截断该轮开头并标注。
+ * 返回文本的抬头写明实际保留轮数；没有可用轮或上限为 0 时返回空文本。
+ * @param {Array<object>} records 会话日志事件
+ * @param {{turns?:number, maxChars?:number}} [opts] turns 为保留轮数，maxChars 为字数上限
+ * @returns {{text:string, requestedTurns:number, keptTurns:number, droppedTurns:number,
+ *   truncated:boolean, chars:number, availableTurns:number}}
+ */
+export function renderKeptTurns(records, opts) {
+  const o = opts || {};
+  const requested = Number.isFinite(o.turns) && o.turns > 0 ? Math.floor(o.turns) : 0;
+  const maxChars = Number.isFinite(o.maxChars) && o.maxChars > 0 ? Math.floor(o.maxChars) : 0;
+  const all = turnsOf(records);
+  const empty = {
+    text: '', requestedTurns: requested, keptTurns: 0, droppedTurns: 0,
+    truncated: false, chars: 0, availableTurns: all.length,
+  };
+  if (!requested || !maxChars || !all.length) return empty;
+
+  let selected = all.slice(-requested);
+  let dropped = 0;
+  const headerOf = (n) => '最近 ' + n + ' 轮对话原文' + KEEP_TURNS_NOTE;
+  const notesOf = (truncated) => {
+    const notes = [];
+    if (dropped > 0) notes.push('（已按 ' + maxChars + ' 字上限丢弃更早 ' + dropped + ' 轮）');
+    if (truncated) notes.push('（剩余一轮原文超上限，已截断，仅保留开头）');
+    return notes;
+  };
+  const bodyOf = (list) => list.map((t) => t.parts
+    .map((p) => (p.role === 'user' ? '用户：' : '助手：') + p.text)
+    .join(NL)).join(NL + NL);
+  const done = (text, truncated) => ({
+    text, requestedTurns: requested, keptTurns: selected.length, droppedTurns: dropped,
+    truncated, chars: text.length, availableTurns: all.length,
+  });
+
+  while (selected.length > 1) {
+    const text = [headerOf(selected.length)].concat(notesOf(false), [bodyOf(selected)]).join(NL);
+    if (text.length <= maxChars) return done(text, false);
+    selected.shift();
+    dropped += 1;
+  }
+  if (!selected.length) return empty;
+  const full = [headerOf(1)].concat(notesOf(false), [bodyOf(selected)]).join(NL);
+  if (full.length <= maxChars) return done(full, false);
+
+  // 只剩一轮仍超限：截断这一轮的开头文本，把截断写进标注。
+  const notes = notesOf(true);
+  const body = bodyOf(selected);
+  const room = maxChars - headerOf(1).length - 1 - notes.join(NL).length - 1;
+  if (room >= 1) {
+    const clipped = body.length > room ? body.slice(0, room - 1) + '…' : body;
+    const text = [headerOf(1), clipped].concat(notes).join(NL);
+    if (text.length <= maxChars) return done(text, body.length > room);
+  }
+  return Object.assign({}, empty, { requestedTurns: requested, droppedTurns: dropped });
+}
+
 function eventOf(session, seq) {
   try { return session.eventAt(seq); } catch { return null; }
 }

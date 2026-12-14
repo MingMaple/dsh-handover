@@ -237,19 +237,26 @@ export function packNow(env, args, exec) {
   const ext = pick.fmt === '7z' ? '.7z' : '.tar.gz';
   const archive = uniqueArchivePath(path.join(outDir, label + '-migration-' + stamp + ext));
   if (fs.existsSync(archive)) throw new Error('目标包已存在，不覆盖：' + archive);
-  if (pick.fmt === '7z') {
-    const a = z7pack(pick.bin, archive, stagingRoot);
-    if (a.code !== 0) throw new Error('7z 打包失败（' + a.code + '）：' + a.error + String.fromCharCode(10) + a.out.slice(-400));
-    const t = z7test(pick.bin, archive);
-    if (t.code !== 0) throw new Error('7z 自检失败（' + t.code + '）：' + t.out.slice(-400));
-    out.push('自检 7z t 通过');
-  } else {
-    const r = packDirTarGz(stagingRoot, archive);
-    const listed = listTarGz(archive);
-    const unsafe = listed.filter((x) => !x.safe);
-    if (listed.length < r.files) throw new Error('tar.gz 自检失败：回读条目 ' + listed.length + ' < 写入文件 ' + r.files);
-    if (unsafe.length) throw new Error('tar.gz 自检失败：含不安全路径 ' + unsafe[0].rel);
-    out.push('自检 tar.gz 通过（' + r.files + ' 文件、' + r.entries + ' 条目，内置归档器）');
+  try {
+    if (pick.fmt === '7z') {
+      const a = z7pack(pick.bin, archive, stagingRoot);
+      if (a.code !== 0) throw new Error('7z 打包失败（' + a.code + '）：' + a.error + String.fromCharCode(10) + a.out.slice(-400));
+      const t = z7test(pick.bin, archive);
+      if (t.code !== 0) throw new Error('7z 自检失败（' + t.code + '）：' + t.out.slice(-400));
+      out.push('自检 7z t 通过');
+    } else {
+      const r = packDirTarGz(stagingRoot, archive);
+      const listed = listTarGz(archive);
+      const unsafe = listed.filter((x) => !x.safe);
+      if (listed.length < r.files) throw new Error('tar.gz 自检失败：回读条目 ' + listed.length + ' < 写入文件 ' + r.files);
+      if (unsafe.length) throw new Error('tar.gz 自检失败：含不安全路径 ' + unsafe[0].rel);
+      out.push('自检 tar.gz 通过（' + r.files + ' 文件、' + r.entries + ' 条目，内置归档器）');
+    }
+  } catch (e) {
+    // 打包或自检失败：本次的暂存目录与半成品包都不留，避免下一次打包或人误认。
+    try { fs.rmSync(archive, { force: true }); } catch { /* 清理失败不掩盖原错误 */ }
+    try { fs.rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* 清理失败不掩盖原错误 */ }
+    throw e;
   }
   try { fs.rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* 留着也无害 */ }
   out.push('已打包 ' + archive + '（' + fs.statSync(archive).size + ' B，格式 ' + pick.fmt + '）');
