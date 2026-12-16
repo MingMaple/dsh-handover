@@ -49,7 +49,7 @@
 
 ### 3.1 状态与文档
 
-- `ho_status`：`view` 决定视图，缺省为 `phase`。`phase` 给出水位、压缩、段索引、快照、判据与建议动作、当前授权。`pressure` 给出压力遥测：水位、余量、增速、剩余轮数与分档线。`brief` 给起始简报，`diag` 给插件自检，`drift` 给交接漂移，`tokens` 给 token 体检。`gate` 复核通用约束条、交接体检、体系注册路径与待迁移提示。`align` 换版对齐检查：按内置标准文件出须补清单。`recall` 做原文召回：`mode` 取 `auto`、`literal`、`regex`、`bm25`、`structural`；`filter` 例 `type:tool/result, error:true, tool:read`；`order` 取 `time`（缺省）或 `relevance`；`around=<seq>` 展开前后各 3 条。头部给出全量命中数、合并组数与返回组数；每组给出代表 `seq`、范围、出现次数与摘录。空结果返回候选段与建议关键词。
+- `ho_status`：`view` 决定视图，缺省为 `phase`。`phase` 给出水位、压缩、段索引、快照、判据与建议动作、当前授权。`pressure` 给出压力遥测：水位、余量、增速、剩余轮数与分档线。`brief` 给起始简报，`diag` 给插件自检，`drift` 给交接漂移，`tokens` 给 token 体检。`gate` 复核通用约束条、交接体检、体系注册路径与待迁移提示。`align` 换版对齐检查：按内置标准文件出须补清单。`recall` 做原文召回：`mode` 取 `auto`、`literal`、`regex`、`bm25`、`structural`。`filter` 作硬约束，例 `type:tool/result, error:true, tool:read`，支持 `type`、`tool`、`error`、`turn`、`file`、`user`、`seq`、`msg`；`seq` 与 `msg` 可写 `10-20` 区间。`order` 取 `time`（缺省）或 `relevance`。`around=<seq>` 展开事件邻域，`radius` 缺省 3。`msg=<n>` 定向读第 n 条消息，负值从末尾倒数；`msg=n, msg_end=m` 读闭区间；`char_offset` 续读长正文。头部给出全量命中数、合并组数与返回组数；每组给出代表 `seq`、消息号、范围、出现次数与摘录。空结果返回候选段与建议关键词。
 - `ho_docmap`：`action` 取 `registry-read | registry-write | registry-check`（体系注册）、`plan-read | plan-write | plan-archive`（行动计划）、`profile-read | profile-register | profile-validate | profile-presets`（项目或杂项骨架）、`changelog-append`（台账）、`rules-read`（按节取规则正文，见 §1）。
 
 ### 3.2 会话
@@ -353,7 +353,7 @@
 - 微快照：只在压缩前写入，助手入口与强制线各一次。6 项为目标、已确认事实、未决、下一步、指针与时刻。条目标准为可核对、引用路径而不抄录原文。缺项写「未核，待确认」。快照存会话目录内 `<sid>\dsh-handover\`。会话目录未就绪时先存暂存目录，就绪后迁入。原文仍在会话日志。
 - 冷却：压缩完成后以会话状态中的 `lastCompactAt` 计时，冷却期内不再判定。例行压缩与助手入口压缩都不产生可见消息。
 - 段索引：从 `compaction/summary` 事件派生每段序号、遮蔽范围、token 与一行标签。索引不落盘为第二事实源，删除后可从日志重建。
-- 回读：`ho_status(view="recall", query="…")` 走三路召回（字面与正则、分词 BM25、结构过滤）加倒数排名融合。默认按时间顺序返回；`order="relevance"` 改按分数降序。头部注明全量命中条数与合并组数。每组注明出现次数、`seq` 范围与代表摘录。重复命中合并为一组，组内 `seqs` 最多展示 20 个。查询语法支持 `|` 或、`-词` 排除、`+词` 必含与引号短语，可与 `filter` 组合。需要邻近事件时用 `around` 展开；`offset` 为起始 seq，用于时间顺序分页。空结果返回候选段、建议关键词与改用结构模式的提示。
+- 回读：`ho_status(view="recall", query="…")` 走字面与正则、分词 BM25、结构过滤三路召回加倒数排名融合。默认按时间顺序返回；`order="relevance"` 改按分数降序。头部注明全量命中条数、合并组数与消息总数。每组注明出现次数、`seq` 范围、代表 `消息 #n` 与摘录。重复命中合并为一组，组内 `seqs` 最多展示 20 个。查询语法支持 `|` 或、`-词` 排除、`+词` 必含与引号短语。`filter` 为硬约束，非 `structural` 模式与查询求交，`structural` 模式只按它过滤。`seq` 与 `msg` 可写闭区间；`auto` 在必含或短语约束无命中时自动放宽一次并标注。消息序号从 1 起，覆盖全部可检索条目，负值从末尾倒数。`msg=n` 读单条；`msg=n, msg_end=m` 读闭区间，单页默认 20 条、上限 50。单条正文超 6000 字符用 `char_offset` 续读；区间内每条超 600 字符会提示改用单读。事件邻域用 `around=<seq>` 与 `radius` 展开，并标注消息序号。`offset` 为起始 seq，用于时间顺序分页。空结果返回候选段、建议关键词与结构模式提示。
 - 存储原则：会话级产物存于会话目录内 `dsh-handover/`。会话目录未就绪时暂存插件自有目录，随后迁入。绝不写宿主会话日志。
 
 ## 16. 硬规定

@@ -30,7 +30,7 @@ import { mergeAnchor, readAnchor } from './lib/anchor.mjs';
 import { renderCapsule, extractKeywordSentences, CAPSULE_MAX_CHARS, CAPSULE_RENDER_MAX_CHARS } from './lib/capsule.mjs';
 import { storeDirFor, writeSessionState, readSessionState, storeInfo } from './lib/store.mjs';
 import { adoptLegacyStore } from './lib/compat.mjs';
-import { search, regexIssue, aroundEvents } from './lib/recall.mjs';
+import { search, regexIssue, aroundEvents, readMessages } from './lib/recall.mjs';
 import { carryItemsOf, fileSha256 } from './lib/handover-io.mjs';
 import { judgeRotateGate } from './lib/succession.mjs';
 import { toolsetFor, layoutOf, handoverPathFor, snapshotDirFor, archiveDirFor, readRoles, resolveRole, writeRole, roleFromPath } from './lib/role.mjs';
@@ -1126,6 +1126,11 @@ eq('around 头部按边界截断', aroundHead.events.length, 4);
 eq('around 头部中心为首条', aroundHead.events[0].center, true);
 const aroundMissing = aroundEvents(RECORDS, 999, 3);
 eq('around 序号不存在不返回事件', [aroundMissing.found, aroundMissing.events.length], [false, 0]);
+const aroundNoRadius = aroundEvents(RECORDS, 5, 0);
+check('around 半径为零只返回中心事件', aroundNoRadius.events.length === 1 && aroundNoRadius.events[0].center === true, JSON.stringify(aroundNoRadius.events.map((e) => e.seq)));
+const cachedCalls = new Map([['call-2', { name: 'write', arguments: {}, seq: 7 }]]);
+const aroundCached = aroundEvents(RECORDS, 8, 0, cachedCalls);
+check('around 可复用调用映射', aroundCached.events[0].tool === 'write', JSON.stringify(aroundCached.events[0]));
 
 /* ---------------- 检索：全量计数、合并、顺序与查询语法 ---------------- */
 
@@ -1180,6 +1185,55 @@ const brokenQuery = search(RECORDS, { query: '"未闭合', mode: 'literal' });
 eq('语法解析失败不抛异常', brokenQuery.matched, 0);
 
 check('空结果提示结构模式或去排除词', !!(empty.suggestion && /structural/.test(empty.suggestion.hint || '') && /排除词/.test(empty.suggestion.hint || '')), JSON.stringify(empty.suggestion));
+
+/* ---------------- 检索：消息序号、区间读取、过滤硬约束与查询放宽 ---------------- */
+
+const msgSlice = readMessages(RECORDS, { from: 8, to: 10 });
+check('消息区间命中三条', msgSlice.ok && msgSlice.count === 3 && msgSlice.messages.map((m) => m.seq).join(',') === '8,9,10', JSON.stringify(msgSlice.messages.map((m) => m.seq)));
+eq('消息读取带消息序号', msgSlice.messages[0].msg, 8);
+eq('消息序号从 1 起', readMessages(RECORDS, { from: 1 }).messages[0].type, 'user/message');
+eq('负值从末尾倒数', readMessages(RECORDS, { from: -1 }).messages[0].seq, 30);
+const pagedSlice = readMessages(RECORDS, { from: 8, to: 10, limit: 2 });
+eq('区间分页返回条数与更多标记', [pagedSlice.count, pagedSlice.more, pagedSlice.end], [2, true, 9]);
+eq('消息序号越界给 range', readMessages(RECORDS, { from: 99 }).reason, 'range');
+eq('消息序号为零给 invalid', readMessages(RECORDS, { from: 0 }).reason, 'invalid');
+eq('消息区间起止倒置给 order', readMessages(RECORDS, { from: 10, to: 8 }).reason, 'order');
+check('消息读取保留全文', readMessages(RECORDS, { from: 8 }).messages[0].text === '写入失败：权限不足', readMessages(RECORDS, { from: 8 }).messages[0].text);
+eq('检索返回消息总数', lit.totalMessages, 12);
+eq('命中带消息序号', lit.hits[0].msg, 8);
+eq('合并组带消息序号数组', lit.groups[0].msgs, [8, 9]);
+
+const userOnly = search(RECORDS, { query: '回滚', mode: 'literal', filter: 'type:user/message' });
+check('filter 作为硬约束与 query 同用', userOnly.matched > 0 && userOnly.hits.every((h) => h.type === 'user/message'), JSON.stringify(userOnly.hits.map((h) => [h.seq, h.type])));
+const msgRangeFilter = search(RECORDS, { query: '回滚', mode: 'literal', filter: 'msg:6-11' });
+check('filter 支持 msg 闭区间', msgRangeFilter.matched > 0 && msgRangeFilter.hits.every((h) => h.msg >= 6 && h.msg <= 11), JSON.stringify(msgRangeFilter.hits.map((h) => h.msg)));
+const seqRangeFilter = search(RECORDS, { query: '', mode: 'structural', filter: 'seq:8-9' });
+eq('filter 支持 seq 闭区间', seqRangeFilter.matched, 2);
+const realUserOnly = search(RECORDS, { query: '', mode: 'structural', filter: 'user:true' });
+check('filter 支持真实用户消息', realUserOnly.matched === 4, JSON.stringify(realUserOnly.hits.map((h) => h.seq)));
+const turnNull = search(RECORDS, { query: '', mode: 'structural', filter: 'turn:0' });
+eq('turn 过滤不把空轮次当作 0', turnNull.matched, 0);
+const injectedRecords = [
+  user(1, '真实用户输入'),
+  ev(2, 'user/message', { content: [{ type: 'text', text: '宿主注入上下文' }], source: { kind: 'runtime-context' } }),
+];
+const injectedReal = search(injectedRecords, { query: '', mode: 'structural', filter: 'user:true' });
+check('user 过滤排除宿主注入消息', injectedReal.matched === 1 && injectedReal.hits[0].seq === 1, JSON.stringify(injectedReal.hits.map((h) => h.seq)));
+const rxFiltered = search(RECORDS, { query: '写入失败', mode: 'regex', filter: 'seq:8' });
+eq('正则模式同样受 filter 约束', rxFiltered.matched, 1);
+
+const APP_RECORDS = [user(1, '第一条'), user(2, '第二条')];
+search(APP_RECORDS, { query: '第一条', mode: 'literal', session_id: 'session-append-selftest' });
+APP_RECORDS.push(user(3, '第三条新增内容'));
+const appRes = search(APP_RECORDS, { query: '第三条', mode: 'literal', session_id: 'session-append-selftest' });
+check('增量追加后消息序号延续', appRes.totalMessages === 3 && appRes.hits[0].msg === 3 && appRes.hits[0].seq === 3, JSON.stringify([appRes.totalMessages, appRes.hits[0] && appRes.hits[0].msg]));
+const appRead = readMessages(APP_RECORDS, { from: 3, session_id: 'session-append-selftest' });
+check('增量追加后正文读取一致', appRead.ok && appRead.messages[0].text === '第三条新增内容', JSON.stringify(appRead.messages && appRead.messages[0] && appRead.messages[0].text));
+
+const relaxedRes = search(RECORDS, { query: '+回滚 +不存在的词xyz', mode: 'auto' });
+check('auto 对必含约束无命中时放宽一次', relaxedRes.relaxed === true && relaxedRes.matched > 0 && /relaxed/.test(relaxedRes.route), JSON.stringify([relaxedRes.relaxed, relaxedRes.route, relaxedRes.matched]));
+eq('显式 bm25 不自动放宽', search(RECORDS, { query: '+回滚 +不存在的词xyz', mode: 'bm25' }).matched, 0);
+eq('常规命中不标记放宽', mergedLit.relaxed, false);
 
 /* ---------------- 回填合并 ---------------- */
 
@@ -2231,6 +2285,63 @@ check('召回视图：空结果引导', /没有命中/.test(emptyView.text) && /
 await throwsWith('召回视图：query 与 around 冲突', () => recallStatus.execute({ view: 'recall', query: '权限', around: 8 }, recallExec), /互斥/);
 const aroundView = await recallStatus.execute({ view: 'recall', around: 8 }, recallExec);
 check('召回视图：around 展开前后事件', /邻近事件/.test(aroundView.text) && /seq 5/.test(aroundView.text) && /seq 10/.test(aroundView.text), aroundView.text.slice(0, 200));
+check('召回视图：邻域标注消息序号', /消息 #8/.test(aroundView.text), aroundView.text.slice(0, 240));
+const msgView = await recallStatus.execute({ view: 'recall', msg: 8 }, recallExec);
+check('召回视图：定向读第 n 条消息', /消息 #8/.test(msgView.text) && /seq 8/.test(msgView.text) && /写入失败：权限不足/.test(msgView.text), msgView.text.slice(0, 240));
+const msgRangeView = await recallStatus.execute({ view: 'recall', msg: 6, msg_end: 8 }, recallExec);
+check('召回视图：读取 n 到 n+k 区间', /消息 #6–#8/.test(msgRangeView.text) && /消息 #6/.test(msgRangeView.text) && /消息 #8/.test(msgRangeView.text) && /seq 7/.test(msgRangeView.text), msgRangeView.text.slice(0, 260));
+const msgLastView = await recallStatus.execute({ view: 'recall', msg: -1 }, recallExec);
+check('召回视图：负值从末尾倒数', /消息 #12/.test(msgLastView.text) && /seq 30/.test(msgLastView.text) && /回滚分支已完成/.test(msgLastView.text), msgLastView.text.slice(0, 200));
+const msgOutView = await recallStatus.execute({ view: 'recall', msg: 99 }, recallExec);
+check('召回视图：消息越界给出范围提示', /超出范围/.test(msgOutView.text) && /共 12 条/.test(msgOutView.text), msgOutView.text.slice(0, 200));
+const msgOrderView = await recallStatus.execute({ view: 'recall', msg: 10, msg_end: 8 }, recallExec);
+check('召回视图：区间倒置给出提示', /起止倒置/.test(msgOrderView.text), msgOrderView.text.slice(0, 200));
+const msgPageView = await recallStatus.execute({ view: 'recall', msg: 1, msg_end: 5, limit: 2 }, recallExec);
+check('召回视图：区间分页给出续读', /本页 2 条/.test(msgPageView.text) && /msg=3, msg_end=5/.test(msgPageView.text), msgPageView.text.slice(0, 260));
+await throwsWith('召回视图：msg 与 query 互斥', () => recallStatus.execute({ view: 'recall', msg: 1, query: '回滚' }, recallExec), /互斥/);
+await throwsWith('召回视图：msg 与 around 互斥', () => recallStatus.execute({ view: 'recall', msg: 1, around: 8 }, recallExec), /互斥/);
+await throwsWith('召回视图：char_offset 不能用于区间', () => recallStatus.execute({ view: 'recall', msg: 6, msg_end: 8, char_offset: 1 }, recallExec), /单条/);
+await throwsWith('召回视图：char_offset 必须配 msg', () => recallStatus.execute({ view: 'recall', char_offset: 1 }, recallExec), /缺少.*msg/);
+const radiusZero = await recallStatus.execute({ view: 'recall', around: 8, radius: 0 }, recallExec);
+check('召回视图：radius=0 只返回中心事件', /半径 0/.test(radiusZero.text) && /seq 8/.test(radiusZero.text) && !/seq 5/.test(radiusZero.text), radiusZero.text.slice(0, 200));
+await throwsWith('召回视图：radius 超上限被拒', () => recallStatus.execute({ view: 'recall', around: 8, radius: 99 }, recallExec), /radius/);
+{
+  const exclRecords = [
+    user(1, '这里讨论目标词。'),
+    ev(2, 'assistant/message', {
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: 'c-excl', name: 'ho_status', arguments: '{"view":"recall","query":"+目标词 +不存在词"}' }],
+      },
+    }),
+  ];
+  const exclExec = { agent: { session: { header: { id: 'session-recall-selftest-excl' }, events: exclRecords } } };
+  const exclStatus = pmStatusTool(Object.assign({}, env, {
+    selfId: () => 'session-recall-selftest-excl',
+    roleOf: () => ({ role: 'project', project: 'Demo', task: '' }),
+  }), stateStub());
+  const exclView = await exclStatus.execute({ view: 'recall', query: '+目标词 +不存在词', mode: 'auto' }, exclExec);
+  check('当前工具调用不挡 auto 放宽', /已放宽/.test(exclView.text) && /消息 #1/.test(exclView.text) && !/seq 2/.test(exclView.text), exclView.text.slice(0, 320));
+}
+{
+  const longText = '甲'.repeat(22000) + '乙';
+  const LONG_RECORDS = [user(1, longText), user(2, '短消息')];
+  const longExec = { agent: { session: { header: { id: 'session-recall-selftest-long' }, events: LONG_RECORDS } } };
+  const longStatus = pmStatusTool(Object.assign({}, env, {
+    selfId: () => 'session-recall-selftest-long',
+    roleOf: () => ({ role: 'project', project: 'Demo', task: '' }),
+  }), stateStub());
+  const longSlice = readMessages(LONG_RECORDS, { from: 1 });
+  check('定向读取绕过检索截断保留全文', longSlice.messages[0].text.length === 22001, String(longSlice.messages[0].text.length));
+  const longView = await longStatus.execute({ view: 'recall', msg: 1 }, longExec);
+  check('召回视图：超长正文首屏给出续读偏移', /正文第 1–6000 字符/.test(longView.text) && /char_offset=6000/.test(longView.text), longView.text.slice(-260));
+  const longMid = await longStatus.execute({ view: 'recall', msg: 1, char_offset: 6000 }, longExec);
+  check('召回视图：char_offset 中段续读', /正文第 6001–12000 字符/.test(longMid.text) && /char_offset=12000/.test(longMid.text), longMid.text.slice(-200));
+  const longNext = await longStatus.execute({ view: 'recall', msg: 1, char_offset: 18000 }, longExec);
+  check('召回视图：char_offset 续读正文末尾', /已到末尾/.test(longNext.text) && /乙/.test(longNext.text), longNext.text.slice(-200));
+  const longRange = await longStatus.execute({ view: 'recall', msg: 1, msg_end: 2 }, longExec);
+  check('召回视图：区间读取超长条目提示单读', /已截断：全文 22001 字符/.test(longRange.text) && /短消息/.test(longRange.text), longRange.text.slice(0, 240));
+}
 
 /* ---------------- 建会话：角色可核验 + 中止 ---------------- */
 

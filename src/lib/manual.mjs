@@ -133,7 +133,7 @@ function rhythmLines(cfg) {
     '- 探查与批量任务先量后取：用脚本统计行数、字段数与文件数，不要把整份 CSV、题面或日志一次刷进上下文。单条工具结果将超过约 100 行或 4KB 时，改用 offset/limit，或只取表头与计数。',
     '- 脚本回显只给汇总与失败项，不超过 40 行。同一批数据不为探查另写脚本；分析、生成、自测在一个脚本里完成。',
     shellWriteLine(),
-    '- 原文用 ho_status(view="recall", query="…") 按 seq 回读，命中时给出前后三行；需要邻近事件时用 around 展开。',
+    '- 原文用 ho_status(view="recall", query="…") 回读，命中给出前后三行与 消息 #n。定向第 n 条用 msg=n；读 n 到 n+k 用 msg=n, msg_end=n+k，负值从末尾倒数。事件邻域用 around=<seq> 与 radius 展开。',
     '- 强制线提示与强制压缩由插件执行，助手不重复调用压缩。强制线不受评估结果影响。',
   ];
 }

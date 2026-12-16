@@ -142,16 +142,27 @@ DeepSeek Harness（DSH）的压缩引擎由宿主按 agent preset 挂载，本�
 | 关键词 | `ho_status(view="recall", query="部署脚本")` |
 | 整句或正则 | `ho_status(view="recall", query="写入失败.*权限", mode="regex")` |
 | 分词排序 | `ho_status(view="recall", query="回滚 分支", mode="bm25")` |
-| 结构过滤 | `ho_status(view="recall", query="", mode="structural", filter="type:tool/result, error:true")` |
+| 结构过滤 | `ho_status(view="recall", mode="structural", filter="type:tool/result, error:true")` |
+| 定向第 n 条消息 | `ho_status(view="recall", msg=12)`，负值从末尾倒数，`msg=-1` 为最后一条 |
+| 消息区间 | `ho_status(view="recall", msg=10, msg_end=20)`，闭区间 |
+| 长正文续读 | `ho_status(view="recall", msg=12, char_offset=6000)` |
 | 跨会话 | `ho_status(view="recall", query="…", session_id="session-…")`，仅全局可用 |
-| 邻近事件 | `ho_status(view="recall", around=<seq>)`，展开前后各 3 条 |
+| 邻近事件 | `ho_status(view="recall", around=<seq>)`，默认前后各 3 条，`radius` 取 0 至 50 |
 | 相关度顺序 | `ho_status(view="recall", query="部署", order="relevance")` |
+
+消息序号从 1 起，按会话日志顺序编号。它覆盖全部可检索条目：用户消息、助手消息、工具结果、压缩摘要与工作区变更。`seq` 是原始事件序号，两者口径不同。检索命中同时给出 `消息 #n` 与 `seq`，可据此互转。`msg` 与 `query`、`around` 互斥；`msg_end` 须与 `msg` 同用。
 
 查询语法可组合使用：`|` 表示或，`-词` 排除，`+词` 必含，引号内为短语。
 示例：`query="回滚|部署"`，`query="+回滚 -测试"`，`query='"部署 脚本"'`。
 语法解析失败时按普通关键词处理，可与 `filter` 同时使用。
 
-默认按时间顺序返回，`order="relevance"` 改按分数降序。头部给出全量命中数、合并组数与返回组数。每组给出这些信息：代表 `seq`，`seq` 范围，出现次数，类型与工具，分数，段号与摘录。同类型同工具且正文相同或近似的命中合并为一组。`seqs` 为组内全部序号，输出最多展示 20 个。`offset` 为起始 `seq`，按时间顺序分页。
+`filter` 为硬约束，对全部检索模式生效。非 `structural` 模式把它与 `query` 求交；`structural` 模式忽略 `query`，只按 `filter` 过滤。支持的键有：`type`、`tool`、`error`、`turn`、`file`、`user`（`user:true` 只留真实用户消息）、`seq`、`msg`。闭区间写法适用于 `seq`、`msg` 和 `turn` 等键，例如 `msg:10-20` 或 `seq:8-9`。`mode=auto` 在必含或短语约束无命中时自动放宽一次：去掉这两类约束、保留排除词后再走分词召回，输出标注「已放宽」。
+
+当前会话检索跳过最近一条含工具调用的助手消息，避免查询词命中本次调用参数；消息编号与总数不变。
+
+默认按时间顺序返回，`order="relevance"` 改按分数降序。头部给出全量命中数，合并组数，返回组数，消息总数与模式。每组给出这些信息：代表 `seq`，`消息 #n`，`seq` 范围，出现次数，类型与工具，分数，段号与摘录。同类型同工具且正文相同或近似的命中合并为一组。`seqs` 为组内全部序号，`msgs` 为组内消息号，输出最多展示 20 个。`offset` 为起始 `seq`，按时间顺序分页。
+
+消息读取分单条与区间。`msg=n` 读取单条，正文上限 6000 字符，超出时给出 `char_offset` 续读提示。`msg=n, msg_end=m` 读取闭区间，每条正文上限 600 字符并提示改用单读。区间单页默认 20 条，最多 50 条；未返回部分附续读参数。序号越界，区间倒置或 `char_offset` 用于区间时返回原因与处置。事件邻域 `around=<seq>` 按 `radius` 展开，每条事件标注所属消息号，`radius=0` 只返回中心事件。
 
 命中超过本次返回组数时给出截断提示。空结果返回候选段与建议关键词，并提示改用结构过滤或去掉排除词。单条返回超过 4K 字符时按头 2K 与总长分页，可用 `offset` 续读。
 

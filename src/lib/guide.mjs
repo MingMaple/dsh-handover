@@ -74,7 +74,7 @@ export function buildGuide() {
       {
         title: '查询与文档入口',
         tools: [
-          ['ho_status', '会话状态、闸门与原文召回。view=phase 水位（默认）。pressure 压力、brief 简报、diag 自检、drift 漂移。tokens 体检、gate 闸门、recall 召回（含 around）'],
+          ['ho_status', '会话状态、闸门与原文召回。view=phase 水位（默认）。pressure 压力、brief 简报、diag 自检、drift 漂移。tokens 体检、gate 闸门、recall 召回（关键词、msg 定向、msg/msg_end 区间、around）'],
           ['ho_docmap', '体系注册、计划、骨架、台账与规则正文：action=registry-*、plan-*、profile-*、changelog-append、rules-read'],
           ['ho_sessions', '会话清点与角色：list 清点、role 设角色、new 建会话、office-read 查在任、succeed 换任、archive 归档'],
         ],

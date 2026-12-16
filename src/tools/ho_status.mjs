@@ -8,7 +8,7 @@
  *   tokens：按会话 id 统计轮数、步数、每步 token
  *   gate：通用约束条闸门、交接体检与体系注册路径检查
  *   align：换版对齐检查（内置标准文件、副本漂移、骨架、注册、在任登记）
- *   recall：按关键词或 seq 回读压缩前原文
+ *   recall：按关键词、消息序号或事件 seq 回读压缩前原文
  * 9 个视图共用一个只读入口；早期各视图与闸门入口已按 1.0.2 归并到此。
  */
 import fs from 'node:fs';
@@ -32,7 +32,7 @@ import { estimateTokens } from '../lib/facts.mjs';
 import { findLog, decodeLog, turnStarts } from '../lib/zstd-log.mjs';
 import { activeConsentsFor, formatConsentLine } from '../lib/consent.mjs';
 import { capText, STATUS_MAX_LINES } from '../lib/limit.mjs';
-import { search, MODES, aroundEvents } from '../lib/recall.mjs';
+import { search, MODES, aroundEvents, indexOf, readMessages } from '../lib/recall.mjs';
 import { readRoles } from '../lib/role.mjs';
 import { pmGateTool } from './gate.mjs';
 import { alignReport, renderAlign } from '../lib/align.mjs';
@@ -425,6 +425,11 @@ function tokensText(env, args, exec) {
 
 const AROUND_CLIP = 1200;
 const EXCERPT_CLIP = 2000;
+const SLICE_BODY_CLIP = 600;
+const SINGLE_BODY_CLIP = 6000;
+const SLICE_DEFAULT_LIMIT = 20;
+const SLICE_MAX_LIMIT = 50;
+const RADIUS_MAX = 50;
 
 function clipOne(text) {
   const s = String(text === null || text === undefined ? '' : text);
@@ -434,7 +439,7 @@ function clipOne(text) {
 function clipBody(text, limit) {
   const s = String(text === null || text === undefined ? '' : text);
   if (!s) return '';
-  return s.length <= limit ? s : s.slice(0, limit) + NL + '（已截断，可用 around 展开）';
+  return s.length <= limit ? s : s.slice(0, limit) + NL + '（已截断，可加 radius 缩小范围，或用 msg 定向读完整条目）';
 }
 
 function excerptBlock(excerpt) {
@@ -444,7 +449,136 @@ function excerptBlock(excerpt) {
   return body.slice(0, EXCERPT_CLIP) + NL + '（摘录已截断，可用 around 展开）';
 }
 
-/** 召回视图：按关键词检索，或按 seq 展开前后各 3 条。 */
+function blankVal(v) {
+  return v === undefined || v === null || v === '';
+}
+
+/** 按 Unicode 码点截取正文窗口；offset 为 0 起字符偏移。 */
+function bodyWindow(text, offset, limit) {
+  const chars = Array.from(String(text === null || text === undefined ? '' : text));
+  const total = chars.length;
+  if (!total) return { text: '', total: 0, from: 0, end: 0, empty: false, truncated: false };
+  const from = Number.isInteger(offset) && offset > 0 ? offset : 0;
+  if (from >= total) return { text: '', total, from, end: total, empty: true, truncated: false };
+  const part = chars.slice(from, from + limit);
+  const end = from + part.length;
+  return { text: part.join(''), total, from, end, empty: false, truncated: end < total };
+}
+
+/** 消息切片：按消息序号单读、按闭区间读取、负值倒数与长正文续读。 */
+function sliceRecall(a, sid, src) {
+  if (blankVal(a.msg)) {
+    throw new Error('现象：`msg_end` 缺少 `msg`。原因：消息区间须同时给出起点与终点。处置：传入 `msg` 与 `msg_end` 后重试。');
+  }
+  const fromNum = Number(a.msg);
+  if (!Number.isInteger(fromNum) || fromNum === 0) {
+    throw new Error('现象：`msg` 不是整数消息序号。原因：收到 `' + String(a.msg) + '`。处置：传入从 1 起的整数，负值从末尾倒数，如 -1 为最后一条。');
+  }
+  const hasEnd = !blankVal(a.msg_end);
+  let toNum = fromNum;
+  if (hasEnd) {
+    toNum = Number(a.msg_end);
+    if (!Number.isInteger(toNum) || toNum === 0) {
+      throw new Error('现象：`msg_end` 不是整数消息序号。原因：收到 `' + String(a.msg_end) + '`。处置：传入从 1 起的整数，负值从末尾倒数。');
+    }
+  }
+  const charRaw = a.char_offset;
+  const charNum = Number(charRaw);
+  if (!blankVal(charRaw) && (!Number.isFinite(charNum) || !Number.isInteger(charNum) || charNum < 0)) {
+    throw new Error('现象：`char_offset` 不是非负整数。原因：收到 `' + String(charRaw) + '`。处置：传入 0 起的整数偏移后重试。');
+  }
+  const charOffset = blankVal(charRaw) ? 0 : charNum;
+  const limitRaw = a.limit;
+  const limit = typeof limitRaw === 'number' && limitRaw > 0
+    ? Math.max(1, Math.min(Math.floor(limitRaw), SLICE_MAX_LIMIT)) : SLICE_DEFAULT_LIMIT;
+  const r = readMessages(src.records, { from: fromNum, to: toNum, limit, session_id: sid });
+  if (!r.ok) {
+    if (r.reason === 'empty') {
+      return { text: '现象：会话日志没有可检索消息：`' + sid + '`。原因：日志中只有非对话事件或正文为空。处置：用 ho_status(view="diag") 核对事件来源。' };
+    }
+    if (r.reason === 'order') {
+      return { text: '现象：消息区间起止倒置：msg=' + String(fromNum) + '，msg_end=' + String(toNum) + '。原因：起点序号须不大于终点序号（负值按倒数折算后比较）。处置：交换起止后重试。' };
+    }
+    return { text: '现象：消息序号超出范围：msg=' + String(fromNum) + (hasEnd ? '，msg_end=' + String(toNum) : '') + '。原因：本会话共 ' + r.total + ' 条可检索消息，有效范围 1 至 ' + r.total + '，或 -' + r.total + ' 至 -1。处置：用范围内的序号重试；不确定序号时先用 query 检索，命中条目会给出 消息 #n。' };
+  }
+  const multi = r.to !== r.from;
+  if (multi && !blankVal(charRaw)) {
+    throw new Error('现象：`char_offset` 只能用于单条消息。原因：当前读取的是消息区间。处置：先按单条 msg 读取，再用 char_offset 续读。');
+  }
+  const out = [];
+  if (multi) {
+    out.push('消息区间  ' + sid + ' · 消息 #' + r.start + '–#' + r.end + ' · 本页 ' + r.count + ' 条 · 共 ' + r.total + ' 条消息 · 来源 ' + src.source);
+  } else {
+    out.push('消息  ' + sid + ' · 消息 #' + r.start + ' · 共 ' + r.total + ' 条消息 · 来源 ' + src.source);
+  }
+  for (const m of r.messages) {
+    const seg = m.segment ? ' · 段' + m.segment.index + '「' + m.segment.label + '」' : '';
+    const at = typeof m.time === 'number' ? ' · ' + stampTz(m.time) : '';
+    out.push('');
+    out.push('▶ 消息 #' + m.msg + ' · seq ' + m.seq + ' · ' + (m.type || '未知')
+      + (m.tool ? ' · ' + m.tool : '') + (m.isError ? ' · 失败' : '')
+      + (m.realUser ? ' · 用户' : '') + seg + at);
+    const w = bodyWindow(m.text, multi ? 0 : charOffset, multi ? SLICE_BODY_CLIP : SINGLE_BODY_CLIP);
+    if (w.empty) {
+      out.push('  （char_offset 超出正文长度：共 ' + w.total + ' 字符）');
+    } else if (w.text) {
+      out.push('  ' + w.text.split(NL).join(NL + '  '));
+    } else {
+      out.push('  （空正文）');
+    }
+    if (!multi && w.total > 0 && !w.empty) {
+      if (w.truncated) {
+        out.push('  （正文第 ' + (w.from + 1) + '–' + w.end + ' 字符，共 ' + w.total + ' 字符；续读：ho_status(view="recall", msg=' + m.msg + ', char_offset=' + w.end + ')）');
+      } else if (w.from > 0) {
+        out.push('  （正文第 ' + (w.from + 1) + '–' + w.end + ' 字符，共 ' + w.total + ' 字符，已到末尾）');
+      }
+    } else if (multi && w.truncated) {
+      out.push('  （已截断：全文 ' + w.total + ' 字符；用 msg=' + m.msg + ' 读全文）');
+    }
+  }
+  if (r.more) {
+    out.push('');
+    out.push('本页到 消息 #' + r.end + '，后续 ' + (r.to - r.end) + ' 条未返回。续读：ho_status(view="recall", msg=' + (r.end + 1) + ', msg_end=' + r.to + ')。');
+  }
+  out.push('');
+  out.push('指针：消息 #n 是会话日志内可检索条目的顺序号（1 起，负值从末尾倒数）；seq 是日志事件序号。`msg=n` 读单条，`msg=n, msg_end=m` 读闭区间，`char_offset` 续读长正文。');
+  return { text: out.join(NL) };
+}
+
+/** 事件邻域：按 seq 展开前后 radius 条，并标注每条事件的消息序号。 */
+function aroundRecall(a, sid, src, query) {
+  if (query) throw new Error('现象：`query` 与 `around` 同时给出。原因：二者互斥，`around` 只按事件序号展开。处置：二选一后重试。');
+  const seq = Number(a.around);
+  if (!Number.isInteger(seq)) throw new Error('现象：`around` 不是整数事件序号。原因：收到 `' + String(a.around) + '`。处置：传入命中条目给出的 `seq` 后重试。');
+  let radius = 3;
+  if (!blankVal(a.radius)) {
+    const rn = Number(a.radius);
+    if (!Number.isInteger(rn) || rn < 0 || rn > RADIUS_MAX) {
+      throw new Error('现象：`radius` 不是 0 至 ' + RADIUS_MAX + ' 的整数。原因：收到 `' + String(a.radius) + '`。处置：传入 0 至 ' + RADIUS_MAX + ' 的整数后重试。');
+    }
+    radius = rn;
+  }
+  const idx = indexOf(src.records, sid);
+  const r = aroundEvents(src.records, seq, radius, idx.calls);
+  if (!r.found) {
+    return { text: '现象：会话日志中没有 seq=' + seq + ' 的事件。原因：序号来自其他会话或已超出日志范围。处置：先用 `query` 检索取得有效 `seq`，再用 `around` 展开。' };
+  }
+  const msgBySeq = new Map(idx.corpus.map((d) => [d.seq, d.msg]));
+  const out = [];
+  out.push('邻近事件  ' + sid + ' · 中心 seq ' + seq + ' · ' + r.events.length + ' 条 · 半径 ' + radius + ' · 来源 ' + src.source);
+  for (const e of r.events) {
+    const at = typeof e.time === 'number' ? ' · ' + stampTz(e.time) : '';
+    const no = msgBySeq.get(e.seq);
+    out.push('');
+    out.push((e.center ? '▶ ' : '  ') + 'seq ' + e.seq + (typeof no === 'number' ? ' · 消息 #' + no : '') + ' · ' + (e.type || '未知')
+      + (e.tool ? ' · ' + e.tool : '') + (e.isError ? ' · 失败' : '') + at);
+    const body = clipBody(e.text, AROUND_CLIP);
+    if (body) out.push('  ' + body.split(NL).join(NL + '  '));
+  }
+  return { text: out.join(NL) };
+}
+
+/** 召回视图：关键词检索、消息定向与区间读取、事件邻域。 */
 function recallText(env, args, exec) {
   const a = args || {};
   const meId = env.selfId(exec);
@@ -463,38 +597,35 @@ function recallText(env, args, exec) {
   if (!src.records.length) {
     return { text: ['现象：读不到会话日志：`' + sid + '`。原因：该会话没有可读取的日志文件。', '处置：只用当前内存事件，或改查本会话；事件来源见 `ho_status(view="diag")` 的「压缩」一行。'].join(NL) };
   }
-  const aroundRaw = a.around;
-  const hasAround = aroundRaw !== undefined && aroundRaw !== null && aroundRaw !== '';
   const query = String(a.query || '').trim();
-  if (hasAround) {
-    if (query) throw new Error('现象：`query` 与 `around` 同时给出。原因：二者互斥，`around` 只按事件序号展开。处置：二选一后重试。');
-    const seq = Number(aroundRaw);
-    if (!Number.isInteger(seq)) throw new Error('现象：`around` 不是整数事件序号。原因：收到 `' + String(aroundRaw) + '`。处置：传入命中条目给出的 `seq` 后重试。');
-    const r = aroundEvents(src.records, seq, 3);
-    if (!r.found) {
-      return { text: '现象：会话日志中没有 seq=' + seq + ' 的事件。原因：序号来自其他会话或已超出日志范围。处置：先用 `query` 检索取得有效 `seq`，再用 `around` 展开。' };
-    }
-    const out = [];
-    out.push('邻近事件  ' + sid + ' · 中心 seq ' + seq + ' · ' + r.events.length + ' 条 · 来源 ' + src.source);
-    for (const e of r.events) {
-      const at = typeof e.time === 'number' ? ' · ' + stampTz(e.time) : '';
-      out.push('');
-      out.push((e.center ? '▶ ' : '  ') + 'seq ' + e.seq + ' · ' + (e.type || '未知')
-        + (e.tool ? ' · ' + e.tool : '') + (e.isError ? ' · 失败' : '') + at);
-      const body = clipBody(e.text, AROUND_CLIP);
-      if (body) out.push('  ' + body.split(NL).join(NL + '  '));
-    }
-    return { text: out.join(NL) };
-  }
+  const hasMsg = !blankVal(a.msg) || !blankVal(a.msg_end);
+  const hasAround = !blankVal(a.around);
+  if (hasMsg && query) throw new Error('现象：`query` 与 `msg` 同时给出。原因：二者互斥，`msg` 只按消息序号读取。处置：二选一后重试。');
+  if (hasMsg && hasAround) throw new Error('现象：`around` 与 `msg` 同时给出。原因：二者互斥，分别按事件序号与消息序号寻址。处置：二选一后重试。');
+  if (!hasMsg && !blankVal(a.char_offset)) throw new Error('现象：`char_offset` 缺少 `msg`。原因：正文偏移只能用于单条消息。处置：传入 `msg=<消息序号>` 与 `char_offset=<偏移>` 后重试。');
+  if (hasMsg) return sliceRecall(a, sid, src);
+  if (hasAround) return aroundRecall(a, sid, src, query);
   const mode = a.mode || 'auto';
   const order = a.order === 'relevance' ? 'relevance' : 'time';
-  const limit = typeof a.limit === 'number' && a.limit > 0 ? Math.min(a.limit, 50) : env.cfg.recallLimit;
+  const limit = typeof a.limit === 'number' && a.limit > 0 ? Math.max(1, Math.min(Math.floor(a.limit), 50)) : env.cfg.recallLimit;
   if (!query && mode !== 'structural') {
-    return { text: '现象：`query` 为空。原因：字面与分词检索须有关键词。处置：传入 `query`；`mode=structural` 时可用 `filter` 代替。' };
+    return { text: '现象：`query` 为空。原因：字面与分词检索须有关键词；定向读取用 `msg`，结构过滤用 `mode=structural`。处置：传入 `query` 或改用 `msg`、`filter`。' };
+  }
+  // 当前助手消息的 tool-call 参数里含有查询词，若参与检索会自匹配并挡住自动放宽。
+  // 仅对当前会话跳过最近一条含工具调用的助手消息，消息编号与总数不变。
+  let excludeSeq = null;
+  if (!want || normSid(want) === normSid(meId)) {
+    for (let i = src.records.length - 1; i >= 0; i -= 1) {
+      const r = src.records[i];
+      if (!r || r.type !== 'assistant/message') continue;
+      const blocks = r.data && r.data.message && Array.isArray(r.data.message.content) ? r.data.message.content : [];
+      if (blocks.some((c) => c && c.type === 'tool-call')) excludeSeq = r.seq;
+      break;
+    }
   }
   let res = null;
   try {
-    res = search(src.records, { query, mode, filter: a.filter, limit, order, session_id: sid });
+    res = search(src.records, { query, mode, filter: a.filter, limit, order, session_id: sid, excludeSeq });
   } catch (e) {
     return { text: '现象：检索失败。原因：' + (e && e.message ? e.message : e) + '。处置：改用 `mode=literal`，或缩短关键词后重试。' };
   }
@@ -508,7 +639,10 @@ function recallText(env, args, exec) {
   out.push('检索  ' + sid + ' · 全量命中 ' + res.matched + ' 条 · 合并 ' + res.groups.length + ' 组 · 返回 ' + hits.length + ' 组'
     + ' · 模式 ' + res.route + ' · 顺序 ' + res.order
     + (offset === null ? '' : '（起始 seq ' + offset + '）')
-    + ' · 事件 ' + src.records.length + ' · 段 ' + res.segments.length + ' · 来源 ' + src.source);
+    + ' · 事件 ' + src.records.length + ' · 消息 ' + res.totalMessages + ' 条 · 段 ' + res.segments.length + ' · 来源 ' + src.source);
+  if (res.relaxed) {
+    out.push('已放宽：原查询无命中，已忽略必含与短语约束（保留排除词）后按分词召回。处置：核对关键词，或用 `mode="literal"` 与 `filter` 收窄。');
+  }
   if (!hits.length) {
     out.push('');
     if (res.matched > 0 && offset !== null) {
@@ -524,7 +658,7 @@ function recallText(env, args, exec) {
       out.push('建议关键词：' + (res.suggestion.keywords.length ? res.suggestion.keywords.join('、') : '（数量不足，改用 `mode=structural`）'));
       if (res.suggestion.hint) out.push('提示：' + res.suggestion.hint);
     }
-    out.push('用法：`ho_status(view="recall", query="关键词", mode="bm25")`；结构过滤示例 `type:tool/result, error:true`。');
+    out.push('用法：`ho_status(view="recall", query="关键词", mode="bm25")`；结构过滤示例 `type:tool/result, error:true`；定向读取示例 `msg=12` 或 `msg=10, msg_end=20`。');
     return { text: out.join(NL) };
   }
   hits.forEach((h, i) => {
@@ -532,7 +666,7 @@ function recallText(env, args, exec) {
     const at = typeof h.at === 'number' ? ' · ' + stampTz(h.at) : '';
     const range = h.firstSeq === h.lastSeq ? String(h.seq) : h.firstSeq + '–' + h.lastSeq;
     out.push('');
-    out.push((i + 1) + '. seq ' + h.seq + ' · seq 范围 ' + range + ' · 出现 ' + h.count + ' 次'
+    out.push((i + 1) + '. ' + (h.msg ? '消息 #' + h.msg + ' · ' : '') + 'seq ' + h.seq + ' · seq 范围 ' + range + ' · 出现 ' + h.count + ' 次'
       + ' · ' + h.type + (h.tool ? ' · ' + h.tool : '')
       + (h.isError ? ' · 失败' : '') + ' · 分数 ' + h.score + seg + at);
     if (h.count > 1) {
@@ -550,7 +684,7 @@ function recallText(env, args, exec) {
     if (order === 'time' && last) out.push('分页：offset=' + (last.lastSeq + 1) + ' 可继续按时间顺序读取。');
   }
   out.push('');
-  out.push('指针：命中条目的 seq 可用 `ho_status(view="recall", around=<seq>)` 展开前后各 3 条。');
+  out.push('指针：命中条目的 seq 可用 `ho_status(view="recall", around=<seq>)` 展开事件邻域（radius 可调）；消息 #n 可用 `msg=<n>` 定向读取，`msg=n, msg_end=m` 读取闭区间。');
   return { text: out.join(NL) };
 }
 
@@ -580,13 +714,17 @@ export function pmStatusTool(env) {
         scope: { type: 'string', enum: ['all', 'global', 'project'], description: '`gate` 视图的检查范围，缺省 `all`。例：`project`。' },
         project: { type: 'string', description: '`gate` 在 `scope=project` 时的项目名。例：`Demo`。' },
         query: { type: 'string', description: 'recall 的关键词或正则。语法：竖线表示或，-词 排除，+词 必含，引号内为短语；解析失败按普通关键词处理。' },
-        mode: { type: 'string', enum: MODES, description: 'recall 的检索模式，缺省 auto。' },
-        filter: { type: 'string', description: 'recall 的结构过滤，例 type:tool/result, error:true。' },
-        limit: { type: 'number', description: 'recall 返回的合并组数，默认 8，上限 50。' },
+        mode: { type: 'string', enum: MODES, description: 'recall 的检索模式，缺省 auto。auto 无命中时对必含与短语约束自动放宽一次；structural 只按 filter 过滤，忽略 query。' },
+        filter: { type: 'string', description: 'recall 的结构过滤，作为硬约束：非 structural 模式与 query 求交，structural 模式单独使用。键：type、tool、error、turn、file、user、seq、msg；seq、msg、turn 可写闭区间，如 10-20。例：type:tool/result, error:true, msg:10-20。' },
+        limit: { type: 'number', description: 'recall 返回的合并组数，缺省取配置 recallLimit（默认 8），上限 50；msg 切片时为单页消息条数，缺省 20，上限 50。' },
         order: { type: 'string', enum: ['time', 'relevance'], description: 'recall 的组排序，缺省 time；relevance 按组内最高分降序。' },
         session_id: { type: 'string', description: 'recall 的目标会话，缺省本会话；跨会话仅全局可用。' },
-        around: { type: 'integer', description: 'recall 时按 seq 展开前后各 3 条；与 query 互斥。' },
-        offset: { type: 'integer', description: 'recall 的起始事件序号，可选。' },
+        around: { type: 'integer', description: 'recall 时按事件 seq 展开邻近事件；与 query、msg 互斥。' },
+        radius: { type: 'integer', description: 'recall 的 around 前后条数，缺省 3，取 0 至 50；0 只返回中心事件。' },
+        msg: { type: 'integer', description: 'recall 按消息序号定向读取，从 1 起，负值从末尾倒数（-1 为最后一条）。消息序号按日志顺序覆盖全部可检索条目：用户消息、助手消息、工具结果、压缩摘要、工作区变更。与 query、around 互斥；配合 msg_end 读闭区间。' },
+        msg_end: { type: 'integer', description: 'recall 消息区间的结束序号（含），须与 msg 同用。例：msg=10, msg_end=20 读取第 10 至 20 条消息。' },
+        char_offset: { type: 'integer', description: 'recall 单条消息的正文起始字符偏移（0 起），用于超长正文续读；只可与单条 msg 同用。' },
+        offset: { type: 'integer', description: 'recall 检索分页的起始事件序号：只返回首次 seq 不小于该值的合并组，可选。' },
       },
     },
     output: textOutput(),
@@ -599,7 +737,7 @@ export function pmStatusTool(env) {
       }
       if (view === 'recall') {
         const r = recallText(env, args, exec);
-        return { text: capText(r && r.text !== undefined ? r.text : String(r || ''), { maxLines: STATUS_MAX_LINES, hint: '召回输出过长：用 `offset=<seq>` 或 `around=<seq>` 继续读取，或缩小 `limit`。' }) };
+        return { text: capText(r && r.text !== undefined ? r.text : String(r || ''), { maxLines: STATUS_MAX_LINES, hint: '召回输出过长：用 `msg=<n>` 读单条、`char_offset=<偏移>` 续读正文，或缩小 `limit`、`radius`。' }) };
       }
       if (view === 'align') {
         const ws = env.resolveWs(exec);

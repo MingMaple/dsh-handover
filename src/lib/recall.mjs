@@ -3,7 +3,7 @@
  * 索引只在内存中构建，不落盘；原文一律来自会话日志。
  */
 import vm from 'node:vm';
-import { visibleTextOf, toolCallMap, toolResultMetaOf } from './events.mjs';
+import { visibleTextOf, toolCallMap, toolResultMetaOf, isRealUserMessage } from './events.mjs';
 import { deriveSegments, segmentForSeq } from './segments.mjs';
 import { estimateTokens } from './facts.mjs';
 
@@ -65,7 +65,8 @@ function docsFrom(list, calls, base) {
     } else if (type === 'step/start' || type === 'turn/start') {
       turn = r.data && typeof r.data.turn === 'number' ? r.data.turn : null;
     }
-    out.push({ seq, type, tool, isError, turn, time: r.time, text });
+    const realUser = type === 'user/message' ? isRealUserMessage(r) : false;
+    out.push({ seq, type, tool, isError, turn, time: r.time, text, row: base + i, realUser });
   });
   return out;
 }
@@ -74,16 +75,17 @@ function docsFrom(list, calls, base) {
  * 取某条事件前后各 n 条：在给定事件数组上按 seq 定位，边界处自然截断。
  * @param {Array<object>} records 会话日志事件
  * @param {number} seq 中心事件序号
- * @param {number} [n] 前后条数，默认 3
+ * @param {number} [n] 前后条数，默认 3；0 只返回中心事件
+ * @param {Map<string, object>} [calls] 工具调用映射，缺省时现场扫描；传入索引缓存的映射可省去整表重扫
  * @returns {{found:boolean, seq:number, events:Array<object>}}
  */
-export function aroundEvents(records, seq, n) {
+export function aroundEvents(records, seq, n, calls) {
   const list = Array.isArray(records) ? records : [];
   const want = Number(seq);
-  const k = Number.isFinite(n) && n > 0 ? Math.floor(n) : 3;
+  const k = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 3;
   const at = list.findIndex((r) => r && typeof r.seq === 'number' && r.seq === want);
   if (at === -1) return { found: false, seq: want, events: [] };
-  const calls = toolCallMap(list);
+  const callIndex = calls instanceof Map ? calls : toolCallMap(list);
   const events = [];
   const from = Math.max(0, at - k);
   const to = Math.min(list.length - 1, at + k);
@@ -94,7 +96,7 @@ export function aroundEvents(records, seq, n) {
     let isError = false;
     if (type === 'tool/result') {
       const meta = toolResultMetaOf(r);
-      const call = calls.get(meta.callId);
+      const call = callIndex.get(meta.callId);
       tool = call ? call.name : '';
       isError = meta.isError;
     }
@@ -166,15 +168,20 @@ function tailSeqOf(list) {
   return -1;
 }
 
-/** 无会话 id 的事件数组（自测、纯内存事件）：用长度 + 内容哈希做键，避免不同语料互相顶替。 */
+/** 无会话 id 的事件数组（自测、纯内存事件）：用长度、事件签名与正文指纹做键，避免不同语料互相顶替。 */
 function anonKeyOf(list) {
   let h = 2166136261;
-  for (const r of list) {
-    const s = signatureOf(r);
+  const mix = (s) => {
     for (let i = 0; i < s.length; i++) {
       h ^= s.charCodeAt(i);
       h = Math.imul(h, 16777619);
     }
+  };
+  for (const r of list) {
+    mix(signatureOf(r));
+    let text = '';
+    try { text = visibleTextOf(r); } catch { text = ''; }
+    mix('\u0001' + text.length + '\u0001' + text.slice(0, 64) + '\u0001' + text.slice(-64));
   }
   return 'anon:' + list.length + ':' + (h >>> 0).toString(36);
 }
@@ -207,6 +214,7 @@ function pushDoc(entry, doc) {
   entry.totalLen += tokens.length;
   for (const t of tokens) tf.set(t, (tf.get(t) || 0) + 1);
   const idx = entry.corpus.length;
+  doc.msg = idx + 1;
   for (const t of tf.keys()) {
     entry.df.set(t, (entry.df.get(t) || 0) + 1);
     const listOfDoc = entry.postings.get(t);
@@ -400,12 +408,13 @@ function bm25GroupMatch(group, low) {
 
 /* ---------------- 各路召回 ---------------- */
 
-/** 字面召回：整句匹配；多词查询按全部词命中降级。 */
-function literalHits(corpus, query, limit, spec) {
+/** 字面召回：整句匹配；多词查询按全部词命中降级。pred 为结构过滤谓词，可为空。 */
+function literalHits(corpus, query, limit, spec, pred) {
   const s = spec || parseQuery(query);
   if (!s.groups.length) return { hits: [], total: 0, all: [] };
   const out = [];
   for (const doc of corpus) {
+    if (pred && !pred(doc)) continue;
     const low = lowerText(doc.text);
     if (excludedBySpec(s, low)) continue;
     let best = null;
@@ -459,16 +468,17 @@ function regexScan(texts, pattern) {
 }
 
 /** 正则召回：模式不合格时返回空列表；原因由调用方通过 regexIssue 取。 */
-function regexHits(corpus, pattern, limit) {
+function regexHits(corpus, pattern, limit, pred) {
   if (regexIssue(pattern)) return { hits: [], total: 0, all: [], timedOut: false };
-  const scan = regexScan(corpus.map((doc) => doc.text), pattern);
-  const out = scan.hits.map((one) => ({ seq: corpus[one.k].seq, pos: one.pos, score: 2 }));
+  const docs = pred ? corpus.filter(pred) : corpus;
+  const scan = regexScan(docs.map((doc) => doc.text), pattern);
+  const out = scan.hits.map((one) => ({ seq: docs[one.k].seq, pos: one.pos, score: 2 }));
   out.sort((a, b) => b.score - a.score || a.seq - b.seq);
   return { hits: out.slice(0, limit || 30), total: out.length, all: out, timedOut: scan.timedOut };
 }
 
 /** 分词召回：只对查询词倒排并集里的文档打分，整句命中另给固定加权。 */
-function bm25Hits(index, query, limit, spec) {
+function bm25Hits(index, query, limit, spec, pred) {
   const s = spec || parseQuery(query);
   const tokens = [];
   const seen = new Set();
@@ -490,6 +500,7 @@ function bm25Hits(index, query, limit, spec) {
   const scored = [];
   for (const i of candidates) {
     const doc = index.corpus[i];
+    if (pred && !pred(doc)) continue;
     const low = lowerText(doc.text);
     if (excludedBySpec(s, low)) continue;
     const groupTokens = new Set();
@@ -521,7 +532,7 @@ function bm25Hits(index, query, limit, spec) {
   return { hits: scored.slice(0, limit || 30), total: scored.length, all: scored };
 }
 
-/** 结构过滤：逗号分隔的 key:value，支持 type、tool、error、file、turn、seq。 */
+/** 结构过滤：逗号分隔的 key:value，支持 type、tool、error、turn、file、user、seq、msg。键不区分大小写。 */
 function parseFilter(filter) {
   const out = {};
   for (const part of String(filter || '').split(',')) {
@@ -529,22 +540,55 @@ function parseFilter(filter) {
     if (!t) continue;
     const i = t.indexOf(':');
     if (i <= 0) continue;
-    out[t.slice(0, i).trim()] = t.slice(i + 1).trim();
+    const key = t.slice(0, i).trim().toLowerCase();
+    const val = t.slice(i + 1).trim();
+    if (key && val) out[key] = val;
   }
   return out;
 }
 
-function structuralHits(corpus, filter, limit) {
+/** 数值过滤值：单值 N，或闭区间 A-B / A..B。无法解析时返回 null。 */
+function numRangeOf(value) {
+  const t = String(value === undefined || value === null ? '' : value).trim();
+  if (!t) return null;
+  const m = t.match(/^(\d+)\s*(?:-|\.\.|~)\s*(\d+)$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return { from: Math.min(a, b), to: Math.max(a, b) };
+  }
+  if (/^\d+$/.test(t)) return { from: Number(t), to: Number(t) };
+  return null;
+}
+
+function inNumRange(value, range) {
+  if (!range || value === null || value === undefined || value === '') return false;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return false;
+  return n >= range.from && n <= range.to;
+}
+
+/** 单条消息是否满足结构过滤。空过滤视为全部满足。 */
+function docMatchesFilter(doc, f) {
+  if (!f || !Object.keys(f).length) return true;
+  if (f.type && doc.type !== f.type) return false;
+  if (f.tool && String(doc.tool || '').toLowerCase() !== f.tool.toLowerCase()) return false;
+  if (f.error !== undefined && String(!!doc.isError) !== f.error.toLowerCase()) return false;
+  if (f.user !== undefined && String(!!doc.realUser) !== f.user.toLowerCase()) return false;
+  if (f.turn !== undefined && !inNumRange(doc.turn, numRangeOf(f.turn))) return false;
+  if (f.seq !== undefined && !inNumRange(doc.seq, numRangeOf(f.seq))) return false;
+  if (f.msg !== undefined && !inNumRange(doc.msg, numRangeOf(f.msg))) return false;
+  if (f.file && String(doc.text || '').toLowerCase().indexOf(f.file.toLowerCase()) === -1) return false;
+  return true;
+}
+
+function structuralHits(corpus, filter, limit, skipSeq) {
   const f = parseFilter(filter);
   if (!Object.keys(f).length) return { hits: [], total: 0, all: [] };
   const out = [];
   for (const doc of corpus) {
-    if (f.type && doc.type !== f.type) continue;
-    if (f.tool && doc.tool.toLowerCase() !== f.tool.toLowerCase()) continue;
-    if (f.error !== undefined && String(doc.isError) !== f.error) continue;
-    if (f.turn !== undefined && String(doc.turn) !== f.turn) continue;
-    if (f.seq !== undefined && String(doc.seq) !== f.seq) continue;
-    if (f.file && doc.text.toLowerCase().indexOf(f.file.toLowerCase()) === -1) continue;
+    if (typeof skipSeq === 'number' && doc.seq === skipSeq) continue;
+    if (!docMatchesFilter(doc, f)) continue;
     out.push({ seq: doc.seq, pos: 0, score: 1 });
   }
   out.sort((a, b) => a.seq - b.seq);
@@ -639,12 +683,14 @@ function finalizeGroup(group, bySeq, index, spec, query) {
   const members = group.members.slice().sort((a, b) => b.score - a.score || a.seq - b.seq);
   const rep = members[0];
   const seqs = group.members.map((m) => m.seq).sort((a, b) => a - b);
+  const msgs = group.members.map((m) => (m.doc && typeof m.doc.msg === 'number' ? m.doc.msg : 0)).filter((n) => n > 0).sort((a, b) => a - b);
   const doc = rep.doc || {};
   const firstDoc = bySeq.get(seqs[0]) || doc;
   const lastDoc = bySeq.get(seqs[seqs.length - 1]) || doc;
   const pos = rep.pos > 0 ? rep.pos : matchPosWithSpec(doc.text, spec, query);
   return {
     seq: rep.seq,
+    msg: typeof doc.msg === 'number' ? doc.msg : 0,
     type: doc.type || '',
     tool: doc.tool || '',
     isError: !!doc.isError,
@@ -654,6 +700,7 @@ function finalizeGroup(group, bySeq, index, spec, query) {
     tokens: estimateTokens(doc.text),
     at: doc.time,
     seqs,
+    msgs,
     count: seqs.length,
     firstSeq: seqs[0],
     lastSeq: seqs[seqs.length - 1],
@@ -733,49 +780,91 @@ function suggestKeywords(index) {
     .map(([t]) => t);
 }
 
+/** 查询放宽：原查询有必含或短语约束且无命中时，去掉这两类约束、保留排除词，再走分词召回。 */
+function relaxedSpecOf(spec) {
+  if (!spec || !spec.groups.length) return null;
+  let relaxable = false;
+  const fragments = [];
+  for (const g of spec.groups) {
+    for (const f of g.fragments) {
+      if (f.negated) continue;
+      if (f.required || f.phrase) relaxable = true;
+      fragments.push({ text: f.text, required: false, negated: false, phrase: false });
+    }
+  }
+  if (!relaxable || !fragments.length) return null;
+  return {
+    raw: spec.raw,
+    ok: true,
+    syntax: false,
+    groups: [{ fragments, whole: '' }],
+    exclusions: spec.exclusions || [],
+  };
+}
+
 /**
  * 检索入口。
  * @param {Array<object>} records
- * @param {{query?:string, mode?:string, filter?:string, limit?:number, order?:string}} opts
+ * @param {{query?:string, mode?:string, filter?:string, limit?:number, order?:string, session_id?:string, excludeSeq?:number}} opts
  */
 export function search(records, opts) {
   const o = opts || {};
   const index = indexOf(records, o.session_id);
   const mode = MODES.indexOf(o.mode) !== -1 ? o.mode : 'auto';
   const order = o.order === 'relevance' ? 'relevance' : 'time';
-  const limit = typeof o.limit === 'number' && o.limit > 0 ? Math.min(o.limit, 50) : 8;
+  const limit = typeof o.limit === 'number' && o.limit > 0 ? Math.max(1, Math.min(Math.floor(o.limit), 50)) : 8;
   const query = String(o.query || '').trim();
   const spec = mode === 'regex' ? null : parseQuery(query);
+  const filterObj = parseFilter(o.filter);
+  const hasFilter = Object.keys(filterObj).length > 0;
+  const skipSeq = typeof o.excludeSeq === 'number' && Number.isFinite(o.excludeSeq) ? o.excludeSeq : null;
+  const pred = (hasFilter || skipSeq !== null)
+    ? (doc) => (skipSeq === null || doc.seq !== skipSeq) && (!hasFilter || docMatchesFilter(doc, filterObj))
+    : null;
   const perRoute = { literal: 0, regex: 0, bm25: 0, structural: 0 };
   let lists = [];
   let route = mode;
   let regexTimedOut = false;
+  let relaxed = false;
   if (mode === 'regex') {
-    const r = regexHits(index.corpus, query, 40);
+    const r = regexHits(index.corpus, query, 40, pred);
     perRoute.regex = r.total;
     regexTimedOut = r.timedOut === true;
     lists = [r.all];
   } else if (mode === 'literal') {
-    const r = literalHits(index.corpus, query, 40, spec);
+    const r = literalHits(index.corpus, query, 40, spec, pred);
     perRoute.literal = r.total;
     lists = [r.all];
   } else if (mode === 'bm25') {
-    const r = bm25Hits(index, query, 40, spec);
+    const r = bm25Hits(index, query, 40, spec, pred);
     perRoute.bm25 = r.total;
     lists = [r.all];
   } else if (mode === 'structural') {
-    const r = structuralHits(index.corpus, o.filter, 40);
+    const r = structuralHits(index.corpus, o.filter, 40, skipSeq);
     perRoute.structural = r.total;
     lists = [r.all];
   } else {
-    const lit = literalHits(index.corpus, query, 40, spec);
-    const bm = bm25Hits(index, query, 40, spec);
-    const st = structuralHits(index.corpus, o.filter, 40);
+    const lit = literalHits(index.corpus, query, 40, spec, pred);
+    const bm = bm25Hits(index, query, 40, spec, pred);
+    const st = structuralHits(index.corpus, o.filter, 40, skipSeq);
     perRoute.literal = lit.total;
     perRoute.bm25 = bm.total;
     perRoute.structural = st.total;
-    lists = lit.total ? [lit.all, bm.all, st.all] : [bm.all, st.all];
-    route = lit.total ? 'auto+literal' : 'auto+bm25';
+    if (lit.total || bm.total) {
+      lists = [lit.total ? lit.all : [], bm.total ? bm.all : []];
+      route = lit.total ? 'auto+literal' : 'auto+bm25';
+    } else {
+      const rs = relaxedSpecOf(spec);
+      const rb = rs ? bm25Hits(index, query, 40, rs, pred) : null;
+      if (rb && rb.total) {
+        perRoute.bm25 = rb.total;
+        lists = [rb.all];
+        route = 'auto+bm25-relaxed';
+        relaxed = true;
+      } else {
+        route = lit.total ? 'auto+literal' : 'auto+bm25';
+      }
+    }
   }
   const fused = fuseRRF(lists, Infinity);
   const groups = orderGroups(groupHits(fused, index, spec, query), order);
@@ -790,6 +879,8 @@ export function search(records, opts) {
     matched,
     returned: hits.length,
     perRoute,
+    relaxed,
+    totalMessages: index.corpus.length,
     hits,
     groups,
     index: index.key,
@@ -800,8 +891,69 @@ export function search(records, opts) {
     suggestion: empty ? {
       segments: index.segments.slice(-5).map((s) => ({ index: s.index, label: s.label, range: s.fromSeq + '-' + s.toSeq })),
       keywords: suggestKeywords(index),
-      hint: '可改用 mode="structural" 或去掉排除词后重试。',
+      hint: '可改用 mode="structural"、调宽 filter 范围，或去掉排除词后重试；也可用 msg=<序号> 直接定向读取。',
     } : null,
+  };
+}
+
+/**
+ * 按消息序号读取消息切片。消息序号从 1 起，按会话日志顺序编号，覆盖全部可检索条目；
+ * 负值从末尾倒数（-1 为最后一条）。from 与 to 均为闭区间。
+ * @param {Array<object>} records
+ * @param {{from:number, to?:number, limit?:number, session_id?:string}} opts
+ * @returns {{ok:boolean, reason?:string, total:number, from?:number, to?:number, start?:number, end?:number, count?:number, more?:boolean, messages?:Array<object>}}
+ */
+export function readMessages(records, opts) {
+  const o = opts || {};
+  const list = Array.isArray(records) ? records : [];
+  const index = indexOf(list, o.session_id);
+  const total = index.corpus.length;
+  if (!total) return { ok: false, reason: 'empty', total: 0, messages: [] };
+  const rawFrom = Number(o.from);
+  const rawTo = o.to === undefined || o.to === null || o.to === '' ? rawFrom : Number(o.to);
+  if (!Number.isInteger(rawFrom) || rawFrom === 0) return { ok: false, reason: 'invalid', total, messages: [] };
+  if (!Number.isInteger(rawTo) || rawTo === 0) return { ok: false, reason: 'invalid', total, messages: [] };
+  const resolve = (n) => (n < 0 ? total + n : n - 1);
+  const i0 = resolve(rawFrom);
+  const i1 = resolve(rawTo);
+  if (i0 < 0 || i0 >= total || i1 < 0 || i1 >= total) {
+    return { ok: false, reason: 'range', total, from: rawFrom, to: rawTo, messages: [] };
+  }
+  if (i1 < i0) return { ok: false, reason: 'order', total, from: rawFrom, to: rawTo, messages: [] };
+  const limit = Number.isInteger(o.limit) && o.limit > 0 ? Math.min(o.limit, 50) : 50;
+  const endIdx = Math.min(i1, i0 + limit - 1);
+  const messages = [];
+  for (let i = i0; i <= endIdx; i++) {
+    const doc = index.corpus[i];
+    let text = '';
+    const row = typeof doc.row === 'number' ? doc.row : -1;
+    if (row >= 0 && row < list.length) {
+      try { text = visibleTextOf(list[row]); } catch { text = ''; }
+    }
+    if (!text) text = doc.text || '';
+    messages.push({
+      msg: typeof doc.msg === 'number' ? doc.msg : i + 1,
+      seq: doc.seq,
+      type: doc.type || '',
+      tool: doc.tool || '',
+      isError: !!doc.isError,
+      turn: doc.turn,
+      time: doc.time,
+      realUser: !!doc.realUser,
+      segment: segmentForSeq(index.segments, doc.seq),
+      text,
+    });
+  }
+  return {
+    ok: true,
+    total,
+    from: i0 + 1,
+    to: i1 + 1,
+    start: i0 + 1,
+    end: endIdx + 1,
+    count: messages.length,
+    more: endIdx < i1,
+    messages,
   };
 }
 
