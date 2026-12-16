@@ -117,7 +117,6 @@ export async function assistantCompact(env, exec, args) {
         out.push('保留原文：未注入（请求 ' + requested + ' 轮，没有可用的用户与助手文本）。');
       }
     }
-    out.push('剩余次数：' + numText(r.remaining) + ' 次。');
     if (reason) out.push('原因：' + reason + '。');
     out.push('按胶囊继续当前任务；需要历史原文时按需召回，不读旧交接全文。');
     return out.join(NL);

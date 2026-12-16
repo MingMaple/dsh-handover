@@ -21,10 +21,11 @@ import { scanSessions, readSelfPressure, projCacheDir } from '../lib/sessions.mj
 import { composeBrief, stampTz } from '../lib/brief.mjs';
 
 import { pressureOf, bandsFor, normWater } from '../lib/pressure.mjs';
-import { judgeMacroReset, decidePhase as decide } from '../lib/triggers.mjs';
+import { decidePhase as decide } from '../lib/triggers.mjs';
+import { assessRotation } from '../lib/rotation-eval.mjs';
 import { computeDrift, driftVerdict } from '../lib/drift.mjs';
-import { eventsOf, countCompactions, collectSignals, repeatStats, eventSourceOf } from '../lib/events.mjs';
-import { deriveSegments, segmentStats, gainRatio } from '../lib/segments.mjs';
+import { eventsOf, countCompactions, eventSourceOf } from '../lib/events.mjs';
+import { deriveSegments, segmentStats } from '../lib/segments.mjs';
 import { listSnapshots } from '../lib/checkpoint.mjs';
 import { anchorPathFor, readAnchor } from '../lib/anchor.mjs';
 import { estimateTokens } from '../lib/facts.mjs';
@@ -145,31 +146,25 @@ function phaseText(env, args, exec) {
   const sinceSeq = segments.length
     ? segments[segments.length - 1].summarySeq
     : (src.records.length > 150 ? src.records[src.records.length - 150].seq : -1);
-  const signals = collectSignals(src.records, { sinceSeq });
-  const repeat = repeatStats(signals);
-  const macro = judgeMacroReset({
-    cumulativeShadowedTokens: stats.tokens,
+  const state = typeof env.sessionState === 'function' ? env.sessionState(exec) : null;
+  const rotation = assessRotation(src.records, {
+    state,
     windowTokens: typeof win === 'number' ? win : 0,
-    compactionGainRatio: gainRatio(segments),
-    repeatErrors: repeat.repeatErrors,
-    repeatFiles: repeat.repeatFiles,
     used,
     bands,
-    milestone: false,
-    userRequest: false,
+    cfg: env.cfg,
+    sinceSeq,
   });
-  const adv = decide({ used, win, bands, cfg: env.cfg, lockState: lock, macro });
+  const adv = decide({ used, win, bands, cfg: env.cfg, lockState: lock, rotation });
   const snaps = listSnapshots(meId);
   const lastSnapRatio = snaps.latestPath ? snapshotRatioOf(snaps.latestPath) : null;
   const drop = lastSnapRatio !== null && ratio !== null ? lastSnapRatio - ratio : null;
-  const state = typeof env.sessionState === 'function' ? env.sessionState(exec) : null;
-  const limit = typeof env.compactionLimit === 'function' ? env.compactionLimit() : (env.cfg.maxCompactionsPerSession || 4);
   const out = [];
   out.push('会话      ' + (meId || '未知'));
   out.push('水位      ' + pctText(ratio)
     + (typeof args.simulateRatio === 'number' ? '  （演练模拟值）' : '')
     + staleNoteFrom(meId, count.lastSummaryMs));
-  out.push('压缩      ' + count.used + ' 次 · 换任计数 ' + Math.max(count.used, (state && state.compactions) || 0) + '/' + limit + (count.note ? '  ' + count.note : ''));
+  out.push('压缩      ' + count.used + ' 次' + (count.note ? '  ' + count.note : ''));
   out.push('锁        ' + lock);
   out.push('段索引    ' + (src.source === 'none' ? '未核' : stats.count + ' 段 · 累计遮蔽 ' + stats.tokens + ' token · 最近 ' + (stats.lastAt || '未核')));
   out.push('快照      ' + (snaps.count ? snaps.count + ' 份 · 最近 ' + snaps.latest : '未核'));
@@ -182,17 +177,15 @@ function phaseText(env, args, exec) {
     const soft = state.notified && state.notified.soft;
     const advise = state.notified && state.notified.advise;
     out.push('提示状态  soft=' + (soft ? '已提示' : '未提示') + ' · advise=' + (advise ? '已提示' : '未提示'));
-    if (state.succession && state.succession.promptedAt) {
-      out.push('换任提示  ' + stampTz(state.succession.promptedAt) + ' · 计数 ' + state.succession.promptedCount + '/' + limit);
-    }
   }
   if (typeof env.storeInfo === 'function') {
     const si = env.storeInfo(exec);
     if (si) out.push('存储      ' + si.dir + (si.staged ? '（暂存目录）' : '（会话目录内）') + ' · 文件 ' + (si.files.length ? si.files.join('、') : '无'));
   }
   out.push('判据      强制线 ' + (bands ? kText(bands.hard) : '不判定') + (adv.action === 'force' ? '（命中）' : '（未命中）')
-    + ' · 宏观重置 ' + (macro.hit ? '命中' : '0/4'));
-  if (macro.hit) out.push('追加理由  ' + macro.reasons.join('；'));
+    + ' · 换任评估 ' + rotation.score + '/' + rotation.threshold
+    + (rotation.hit ? ' 命中' : (rotation.muted ? ' 未命中（低于整理线）' : ' 未命中')));
+  if (rotation.reasons.length) out.push('换任理由  ' + rotation.reasons.join('；'));
   out.push('建议      ' + adv.action + ' —— ' + adv.reason);
   const c = consentLine(meId);
   if (c) out.push('授权      ' + c);
@@ -318,11 +311,10 @@ function diagText(env, exec) {
   out.push('水位      ' + (pct === null ? '读不到' : pct.toFixed(1) + '%') + staleNoteFrom(meId, st.lastSummaryMs));
   try {
     const state = typeof env.sessionState === 'function' ? env.sessionState(exec) : null;
-    const limit = typeof env.compactionLimit === 'function' ? env.compactionLimit() : (env.cfg.maxCompactionsPerSession || 4);
     if (state) {
       out.push('提示      soft=' + (state.notified && state.notified.soft ? '已提示' : '未提示')
         + ' advise=' + (state.notified && state.notified.advise ? '已提示' : '未提示')
-        + ' · 计数 ' + Math.max(st.used, state.compactions || 0) + '/' + limit
+        + ' · 压缩 ' + Math.max(st.used, state.compactions || 0) + ' 次'
         + ' · 存储 ' + (typeof env.storeInfo === 'function' ? (env.storeInfo(exec) || {}).dir : '未核'));
     }
   } catch { /* 会话状态读不到不影响自检 */ }
@@ -368,7 +360,6 @@ function diagText(env, exec) {
   const ratioPct = (v, dflt) => Math.round((Number(v) || dflt) * 100) + '%';
   out.push('配置      分档 ' + ratioPct(env.cfg.softRatio, 0.35) + '/' + ratioPct(env.cfg.adviseRatio, 0.50) + '/'
     + ratioPct(env.cfg.hardRatioCap, 0.65) + ' reserved=' + env.cfg.reservedOutput
-    + ' maxCompactions=' + env.cfg.maxCompactionsPerSession + '/' + env.cfg.maxCompactionsHardCap
     + ' shadow=' + env.cfg.shadowTarget + ' roiFloor=' + env.cfg.roiFloor);
   if (typeof env.handoverFor === 'function') {
     try {

@@ -2,7 +2,8 @@
  * 助手执行入口的前置校验：全部条件满足才允许轮内压缩。
  * 纯函数，便于表格驱动单测。读文件、查锁等副作用由调用方完成。
  *
- * 判定顺序固定：角色 → 压缩计数 → 锚点可写 → 压缩锁 → 进行中压缩。
+ * 判定顺序固定：角色 → 锚点可写 → 压缩锁 → 进行中压缩。
+ * 压缩次数只记流水，不再是入口门槛；换任由换任评估提示。
  * 顺序决定报错优先级，排在后面的条件被前面的拒绝掩盖，改序会改变提示口径。
  * 未闭合工具调用只在强制线校验（见 inline-engine 强制压缩前），本入口不校验。
  */
@@ -13,8 +14,7 @@
  *   sid?:string, role?:string,
  *   anchorPath?:string|null, anchorWritable?:boolean,
  *   lockState?:string, inflight?:boolean,
- *   pendingCompaction?:boolean,
- *   compactionCount?:number, maxCompactions?:number
+ *   pendingCompaction?:boolean
  * }} input
  * @returns {{ok:boolean, reason:string, checks:Array<{name:string, ok:boolean, detail:string}>}}
  *   reason 依次写现象、原因、处置。checks 记录每项判定的原始取值，供设置页展示。
@@ -29,18 +29,6 @@ export function judgeAssistantCompact(input) {
   if (!i.role || i.role === 'plain') {
     return fail('现象：本会话为普通会话。原因：普通会话不参与交接与压缩。处置：先由全局会话为本会话指定角色，再压缩。');
   }
-
-  const count = Number(i.compactionCount);
-  const max = Number(i.maxCompactions);
-  if (Number.isFinite(count) && Number.isFinite(max) && max > 0 && count >= max) {
-    add('压缩计数', false, count + '/' + max);
-    return fail('现象：压缩计数已达上限 ' + count + '/' + max + '，助手入口不再压缩。'
-      + '原因：本会话允许的压缩次数已用尽。'
-      + '处置：（1）调用 ho_handover(action="rotate", text=…) 归档旧交接并写入新正文；'
-      + '（2）请用户授权：聊天框发送 /allow-reset，或在设置页点击「授权重置」；'
-      + '（3）调用 ho_sessions(action="succeed") 完成换任。');
-  }
-  add('压缩计数', true, Number.isFinite(count) && Number.isFinite(max) && max > 0 ? count + '/' + max : '未核');
 
   const anchorPath = String(i.anchorPath || '');
   const anchorOk = !!anchorPath && i.anchorWritable !== false;

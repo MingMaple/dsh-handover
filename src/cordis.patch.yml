@@ -8,8 +8,6 @@
     - id: dsh-handover
       name: '@mingmaple/dsh-handover'
       config:
-        maxCompactionsPerSession: 4
-        maxCompactionsHardCap: 6
         hostSummaryRatio: 0.80
         shadowTarget: 0.55
         keepMinMessages: 20

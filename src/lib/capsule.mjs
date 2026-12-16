@@ -71,8 +71,7 @@ function headLine(input) {
     '压缩前 ' + kText(input.before) + '，压缩后 ' + (afterKnown ? kText(input.after) : '待下一轮校准'),
     '本次遮蔽 ' + (typeof input.shadow === 'number' && Number.isFinite(input.shadow) ? kText(input.shadow) : '未核'),
     '缩减 ' + (ratio !== null ? pct(ratio) : '未核'),
-    '第 ' + (Number.isFinite(input.count) ? input.count : '?') + '/'
-      + (Number.isFinite(input.max) ? input.max : '?') + ' 次',
+    '第 ' + (Number.isFinite(input.count) ? input.count : '?') + ' 次',
   ];
   return labelOf(input) + ' ' + parts.join('，') + '。';
 }

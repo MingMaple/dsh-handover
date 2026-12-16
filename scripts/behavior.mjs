@@ -42,7 +42,7 @@ const { ok, section, fails } = makeReporter({ sink: 'stdout' });
 const imp = (rel) => import(pathToFileURL(path.join(dist, rel)).href);
 const { resolveConfig } = await imp('lib/config.mjs');
 const cfg = resolveConfig({ workspaceRoot: WS });
-const { judgeTrigger, judgeTier, judgeMacroReset, decidePhase } = await imp('lib/triggers.mjs');
+const { judgeTrigger, judgeTier, judgeRotationScore, decidePhase } = await imp('lib/triggers.mjs');
 const { pressureOf } = await imp('lib/pressure.mjs');
 const { pressureLineText, tierPromptText, hardPromptText } = await imp('lib/inject.mjs');
 const BANDS = pressureOf({ used: 0, win: 200000, cfg }).bands;
@@ -212,18 +212,80 @@ section('1 三线制与注入');
   ok(texts.some((t) => /已到强制线/.test(t) && t.indexOf(kText(BANDS.hard)) !== -1), '强制前注入强制线提示');
   ok(texts.some((t) => /\[压缩完成·机制兜底\]/.test(t) && /约束（逐条原文）：/.test(t)), '压缩后注入机制兜底胶囊');
   ok(readSessionState('session-force').compactions === 1, '压缩计数持久化');
+  ok(readSessionState('session-force').shadowedTotal === 100
+    && Array.isArray(readSessionState('session-force').shadowedHistory)
+    && readSessionState('session-force').shadowedHistory[0] === 100, '压缩后记录真实遮蔽累计与历史',
+  JSON.stringify({ total: readSessionState('session-force').shadowedTotal, history: readSessionState('session-force').shadowedHistory }));
   ok(readSessionState('session-force').notified.soft === undefined, '压缩成功重置提示状态');
 }
 {
-  // 达硬上限后每会话只注入一条换任指令；后续步骤不再重复。
-  writeRole({}, 'session-ceil', { role: 'project', project: 'Demo' });
-  const st0 = readSessionState('session-ceil');
-  st0.compactions = Number(cfg.maxCompactionsHardCap) || 6;
-  writeSessionState('session-ceil', st0);
+  // 旧次数上限不再拦停压缩：次数只记流水。
+  cachePressure('session-beyond', 130000);
+  writeRole({}, 'session-beyond', { role: 'project', project: 'Demo' });
+  const st0 = readSessionState('session-beyond');
+  st0.compactions = 99;
+  writeSessionState('session-beyond', st0);
+  const handlers = new Map();
+  let compactCalls = 0;
+  const seqs = Array.from({ length: 30 }, (_, i) => i + 1);
+  const events = new Map(seqs.map((seq) => {
+    const type = seq === 1 ? 'system/message' : seq % 2 === 0 ? 'user/message' : 'assistant/message';
+    const data = type === 'user/message'
+      ? { content: [{ type: 'text', text: '步骤 ' + seq }] }
+      : { message: { content: [{ type: 'text', text: '回复 ' + seq }] } };
+    return [seq, { seq, type, data }];
+  }));
+  const priced = seqs.map((seq) => ({ seq, tokens: 1000 }));
+  const session = {
+    header: { id: 'session-beyond', cwd: WS, title: 'Demo1' },
+    surface: { nodes: seqs },
+    eventAt: (seq) => events.get(seq),
+    requestHeader: () => undefined,
+  };
   const agent = {
-    id: 'session-ceil',
+    id: 'session-beyond',
     status: 'running',
-    session: { header: { id: 'session-ceil', cwd: WS, title: 'Demo1' }, surface: { nodes: [] }, eventAt: () => null },
+    session,
+    ctx: {
+      tokenMeter: { measure: () => ({ totalTokens: 30000, nodes: priced }) },
+      compaction: { compactRegion: async () => { compactCalls += 1; return { shadowedTokenCount: 100 }; } },
+      systemPrompt: { section: () => () => {} },
+    },
+  };
+  const ctx = {
+    tools: { register: () => {}, guard: () => {}, resolve: () => {} },
+    systemPrompt: { section: () => () => {} },
+    sessionController: { prompt: async () => ({ accepted: true }) },
+    agents: { list: () => [agent], get: () => agent },
+    logger: { warn: () => {}, info: () => {} },
+    effect: (fn) => fn(),
+    on: (name, fn) => { handlers.set(name, fn); },
+    get: () => null,
+    inject: () => {},
+  };
+  const { apply } = await imp('index.mjs');
+  apply(ctx, { workspaceRoot: WS });
+  const pre = handlers.get('agent/pre-step');
+  const decision = await pre({ agent, turn: 1, step: 2 }, () => Promise.resolve({ kind: 'enter', messages: [] }));
+  const texts = (decision.messages || []).map((m) => m.content[0].text);
+  ok(compactCalls === 1, '超过旧次数上限仍强制压缩', String(compactCalls));
+  ok(!texts.some((t) => /硬上限|压缩计数已达/.test(t)), '旧次数上限提示不再出现', texts.join(' | '));
+  ok(readSessionState('session-beyond').compactions === 100, '压缩次数继续累计', String(readSessionState('session-beyond').compactions));
+}
+{
+  // 换任评估命中时注入一条要求换任的提示，同一压缩周期不重复。
+  cachePressure('session-rot', 70000);
+  writeRole({}, 'session-rot', { role: 'project', project: 'Demo' });
+  writeSessionState('session-rot', Object.assign(readSessionState('session-rot'), {
+    compactions: 1,
+    roi: 0.1,
+    roiHistory: [0.3, 0.1, 0.1],
+    lowRoiStreak: 2,
+  }));
+  const agent = {
+    id: 'session-rot',
+    status: 'running',
+    session: { header: { id: 'session-rot', cwd: WS, title: 'Demo1' }, surface: { nodes: [] }, eventAt: () => null },
     ctx: { systemPrompt: { section: () => () => {} } },
   };
   const handlers = new Map();
@@ -241,13 +303,11 @@ section('1 三线制与注入');
   const { apply } = await imp('index.mjs');
   apply(ctx, { workspaceRoot: WS });
   const pre = handlers.get('agent/pre-step');
-  const next = () => Promise.resolve({ kind: 'enter', messages: [] });
   const textOf = (d) => (d.messages || []).map((m) => m.content[0].text).join('\n');
-  const steps = [];
-  for (const step of [2, 3, 4]) steps.push(textOf(await pre({ agent, turn: 2, step }, next)));
-  const ceilingCount = steps.filter((t) => /已达硬上限/.test(t)).length;
-  ok(ceilingCount === 1, '达硬上限后连续三步只注入一条换任指令', '条数 ' + ceilingCount);
-  ok(!/已到强制线/.test(steps.join('\n')), '达硬上限后不再走强制压缩分支');
+  const one = textOf(await pre({ agent, turn: 1, step: 2 }, () => Promise.resolve({ kind: 'enter', messages: [] })));
+  ok(/换任评估命中/.test(one) && /ho_handover\(action="rotate"/.test(one) && /allow-reset/.test(one), '换任评估命中注入换任要求', one);
+  const two = textOf(await pre({ agent, turn: 1, step: 3 }, () => Promise.resolve({ kind: 'enter', messages: [] })));
+  ok(!/换任评估命中/.test(two), '同一压缩周期不重复注入换任要求', two);
 }
 
 // ---------- 2 行动计划与阅读顺序
@@ -511,9 +571,9 @@ section('9 判据、段索引、检索与微快照');
   ok(judgeTier({ used: BANDS.advise - 1, win: 200000, cfg }).action === 'notifySoft', '建议线前仍在整理线');
   ok(judgeTier({ used: BANDS.advise, win: 200000, cfg }).action === 'notifyAdvise', '建议线再次提示');
   ok(judgeTier({ used: BANDS.hard, bands: BANDS, cfg }).action === 'force', '强制线强制');
-  ok(judgeMacroReset({ cumulativeShadowedTokens: 200, windowTokens: 100 }).hit === true, '累计遮蔽两倍窗口命中');
-  ok(judgeMacroReset({ compactionGainRatio: 0.49 }).hit === true, '增量比低于 0.5 命中');
-  ok(judgeMacroReset({ repeatErrors: 2 }).hit === true, '同错两次命中');
+  ok(judgeRotationScore({ cumulativeShadowedTokens: 200, windowTokens: 100 }).score === 1, '累计遮蔽两倍窗口计 1 分');
+  ok(judgeRotationScore({ roi: 0.2, roiHistory: [0.5, 0.2, 0.2], lowRoiStreak: 2 }).hit === true, '连续低收益命中');
+  ok(judgeRotationScore({ repeatErrors: 3, repeatCalls: 5 }).score === 2, '重复两类计 2 分');
   ok(decidePhase({ used: BANDS.hard, win: 200000, cfg, lockState: 'clean' }).action === 'force', '强制线强制压缩');
   ok(decidePhase({ used: BANDS.soft, win: 200000, cfg, lockState: 'clean' }).action === 'notify', '整理线只提示');
   ok(decidePhase({ used: BANDS.soft - 1, win: 200000, cfg, lockState: 'clean' }).action === 'continue', '平静时继续');

@@ -15,8 +15,9 @@ import { createSkipLogger } from './skip-log.mjs';
 import { compactInTurn, renderKeptTurns, INLINE_UNAVAILABLE, INLINE_NO_METER } from './engine.mjs';
 import { compactionStateOf, logRecordsOf } from './events.mjs';
 import { judgeTrigger } from './triggers.mjs';
-import { pressureLineText, tierPromptText, hardPromptText, successionPromptText, successionBlockText, successionCeilingText, rotationNoticeText, roiAdviceText } from './inject.mjs';
+import { pressureLineText, tierPromptText, hardPromptText, rotationNoticeText, rotationPromptText } from './inject.mjs';
 import { globalHolder, judgeRotation, sessionStartOf } from './rotation.mjs';
+import { assessRotation } from './rotation-eval.mjs';
 import { pressureOf, roiOf, normWater, settlePendingAfter } from './pressure.mjs';
 import { renderCapsule, extractKeywordSentences, CAPSULE_RENDER_MAX_CHARS } from './capsule.mjs';
 import { probeConstraints } from './constraints.mjs';
@@ -141,8 +142,13 @@ export function createInlineEngine(runtime) {
       + ' shadowed=' + (shadowed === null ? '?' : shadowed)
       + ' tokensBefore=' + (tokensBefore === null ? '?' : tokensBefore)
       + ' tokensAfter=pending');
-    const max = Number(cfg.maxCompactionsPerSession) || 4;
-    noteInline('换任计数 ' + st.compactions + '/' + max);
+    noteInline('压缩次数 ' + st.compactions);
+    const shadowedValue = typeof shadowed === 'number' && Number.isFinite(shadowed) ? shadowed : null;
+    if (shadowedValue !== null) {
+      st.shadowedTotal = (Number(st.shadowedTotal) || 0) + shadowedValue;
+      st.shadowedHistory = (Array.isArray(st.shadowedHistory) ? st.shadowedHistory : []).concat([shadowedValue]).slice(-4);
+    }
+    st.rotationNotified = false;
     const anchor = e.anchor || null;
     const capsuleBody = typeof e.capsuleBody === 'string' ? e.capsuleBody.trim() : '';
     const capsuleSource = e.source === 'assistant' && capsuleBody ? 'assistant' : 'mechanism';
@@ -167,7 +173,6 @@ export function createInlineEngine(runtime) {
       after: null,
       shadow: shadowed,
       count: st.compactions,
-      max,
       missing,
       cfg,
       limit: capsuleLimit,
@@ -195,12 +200,6 @@ export function createInlineEngine(runtime) {
         + ' dropped=' + (Number(meta.droppedTurns) || 0)
         + ' truncated=' + (meta.truncated === true ? 'yes' : 'no')
         + ' chars=' + (Number(meta.chars) || keepWindow.length));
-    }
-    const prompted = Number(st.succession && st.succession.promptedCount) || 0;
-    if (st.compactions >= max && prompted < st.compactions) {
-      st.succession = { promptedCount: st.compactions, promptedAt: Date.now() };
-      st.pendingMessages.push({ kind: 'succession', text: successionPromptText(st.compactions, max, cfg) });
-      noteInline('换任提示 ' + sid + ' 计数 ' + st.compactions + '/' + max);
     }
     saveState(sid, st);
     return {
@@ -231,15 +230,10 @@ export function createInlineEngine(runtime) {
       + ' tokensAfter=' + st.tokensAfter
       + ' roi=' + (r.roi === null ? '?' : r.roi.toFixed(3))
       + ' streak=' + r.streak);
-    // 兜底结算只提示一次：读数始终不降时仍记账，避免低收益换任建议永不触发。
+    // 兜底结算只提示一次：读数始终不降时仍记账。
     if (r.settledFrom === 'stale-last-reading' && r.noted === true) {
       noteInline('inline compact settled from last reading ' + sid
         + ' roi=' + (r.roi === null ? '?' : r.roi.toFixed(3)));
-    }
-    if (r.roi !== null && r.streak >= 2) {
-      st.pendingMessages = Array.isArray(st.pendingMessages) ? st.pendingMessages : [];
-      st.pendingMessages.push({ kind: 'succession-advice', text: roiAdviceText(r.roi, floor, r.streak) });
-      noteInline('低收益换任建议 ' + sid + ' streak=' + r.streak);
     }
     return r;
   }
@@ -314,8 +308,46 @@ export function createInlineEngine(runtime) {
     return true;
   }
 
+  /** 到线以上的换任评估节流：同一分钟后或压缩次数变化时才重读日志。 */
+  const ROTATION_CHECK_MS = 60000;
+
   /**
-   * 单个会话的步骤边界判定：轮次起点只注入水位行；到线判定与强制压缩只在轮内步骤分隔时做。
+   * 换任评估：到线以上时按需计算；命中且未提示过就注入一条换任要求。
+   * 同一压缩周期只提示一次，下一次压缩后清零；水位低于整理线不在这里判定。
+   */
+  function maybeAssessRotation(sid, st, used, win, bands, out) {
+    if (!bands || typeof used !== 'number' || !Number.isFinite(used) || used < bands.soft) return null;
+    const now = Date.now();
+    const countChanged = st.lastRotationCheckCount !== st.compactions;
+    if (!countChanged && st.lastRotationCheckAt && now - st.lastRotationCheckAt < ROTATION_CHECK_MS) return null;
+    st.lastRotationCheckAt = now;
+    st.lastRotationCheckCount = st.compactions;
+    let records = null;
+    try { records = logRecordsOf(sid); } catch { records = null; }
+    const a = assessRotation(records || [], { state: st, windowTokens: win, used, bands, cfg });
+    st.rotation = {
+      at: now,
+      score: a.score,
+      threshold: a.threshold,
+      hit: a.hit,
+      muted: a.muted === true,
+      reasons: Array.isArray(a.reasons) ? a.reasons : [],
+    };
+    if (a.hit && !a.muted) {
+      if (!st.rotationNotified) {
+        out.push(contextMessage(rotationPromptText(a), 'rotation'));
+        st.rotationNotified = true;
+        noteInline('换任评估命中 ' + sid + ' score=' + a.score + '/' + a.threshold);
+      }
+    } else if (!a.hit) {
+      st.rotationNotified = false;
+    }
+    saveState(sid, st);
+    return a;
+  }
+
+  /**
+   * 单个会话的步骤边界判定：轮次起点注入水位行并做换任评估；到线判定与强制压缩只在轮内步骤分隔时做。
    * 待注入消息可在任意步骤取走。返回要追加到本步骤末尾的上下文消息。
    */
   async function autoTriggerFor(agent, payload) {
@@ -377,7 +409,7 @@ export function createInlineEngine(runtime) {
     }
 
     if (atTurnStart) {
-      // 轮次起点：只注入水位行并记历史，不做到线判定、不压缩。
+      // 轮次起点：注入水位行并记历史，只做换任评估，不做到线判定、不压缩。
       if (used === null || win === null) {
         out.push(contextMessage(pressureLineText(pressureOf({ used: null, win: null, cfg })), 'water'));
         noteTriggerSkip(sid, 'no-pressure', null);
@@ -389,6 +421,7 @@ export function createInlineEngine(runtime) {
       const profile = pressureOf({ used, win, cfg, history: st.usageHistory });
       out.push(contextMessage(pressureLineText(profile), 'water'));
       st.lastWaterAt = Date.now();
+      maybeAssessRotation(sid, st, used, win, profile.bands, out);
       saveState(sid, st);
       return out;
     }
@@ -402,11 +435,8 @@ export function createInlineEngine(runtime) {
     // 水位低于整理线时，判据必为 idle，无需读压缩锁与计数；
     // 压缩状态要增量解码日志，每步约 0.2 ms，低水位步骤跳过。
     const cs = profile.level === 'low' ? { lock: 'clean' } : (compactionStateOf(sid, null) || {});
-    // 两级计数：助手入口与提示在达到 maxCompactionsPerSession 后关闭；强制线兜底到 hardCap。
-    const maxCompactions = Number(cfg.maxCompactionsPerSession) || 4;
-    const hardCap = Number(cfg.maxCompactionsHardCap) || 6;
-    const usedCompactions = Math.max(Number(cs.used) || 0, Number(st.compactions) || 0);
     const ratio = used / win;
+    maybeAssessRotation(sid, st, used, win, profile.bands, out);
     // 闸门取 3 项冷却的最大值：summary 静默期、落盘压缩时刻（state）、轮内压缩冷却。
     // 任一未结束即不判定，避免刚压缩完又在下一步重复压缩。
     const sinceSummary = cs.lastSummaryMs ? Date.now() - cs.lastSummaryMs : Infinity;
@@ -431,19 +461,8 @@ export function createInlineEngine(runtime) {
       const level = action.action === 'notifySoft' ? 'soft' : 'advise';
       st.notified = st.notified && typeof st.notified === 'object' ? st.notified : {};
       st.notified[level] = Date.now();
-      if (usedCompactions >= hardCap) {
-        // 换任指令每会话只注入一条；压缩成功清空 notified 后才可能再提示。
-        if (!st.notified.ceiling) {
-          st.notified.ceiling = Date.now();
-          out.push(contextMessage(successionCeilingText(usedCompactions, hardCap), 'succession'));
-          noteInline('压缩硬上限 ' + sid + ' level=' + level + ' count=' + usedCompactions + '/' + hardCap);
-        }
-        saveState(sid, st);
-        return out;
-      }
-      if (usedCompactions >= maxCompactions) {
-        out.push(contextMessage(successionBlockText(usedCompactions, maxCompactions, cfg), 'succession'));
-        noteInline('换任提示 ' + sid + ' level=' + level + ' count=' + usedCompactions + '/' + maxCompactions);
+      if (st.rotation && st.rotation.hit) {
+        noteInline('换任评估已命中，到线不注入压缩提示 ' + sid + ' level=' + level);
         saveState(sid, st);
         return out;
       }
@@ -457,18 +476,6 @@ export function createInlineEngine(runtime) {
       noteTriggerSkip(sid, 'not-triggered', ratio);
       return out;
     }
-    if (usedCompactions >= hardCap) {
-      // 硬上限：连强制线也不再压缩，只发换任指令。每会话一条，去重留痕。
-      if (!(st.notified && st.notified.ceiling)) {
-        st.notified = st.notified && typeof st.notified === 'object' ? st.notified : {};
-        st.notified.ceiling = Date.now();
-        out.push(contextMessage(successionCeilingText(usedCompactions, hardCap), 'succession'));
-        noteInline('压缩硬上限 ' + sid + ' count=' + usedCompactions + '/' + hardCap);
-      }
-      noteTriggerSkip(sid, 'compaction-limit', ratio);
-      saveState(sid, st);
-      return out;
-    }
     // 强制线唯一校验未闭合工具调用：>1 个（或取不到）说明切点位于工具调用中间，跳过并留痕。
     // 非强制线（助手入口）不再校验，避免把「表面未同步」误判成拒绝。
     const open = openToolCalls(agent.session);
@@ -478,7 +485,7 @@ export function createInlineEngine(runtime) {
       saveState(sid, st);
       return out;
     }
-    // 强制线：提示后立即强制压缩；助手计数达上限但未到硬上限时仍由插件兜底。
+    // 强制线：提示后立即强制压缩；次数不设上限。
     out.push(contextMessage(hardPromptText(profile), 'hard'));
     st.lastTierPromptAt = Date.now();
     saveState(sid, st);
@@ -548,8 +555,6 @@ export function createInlineEngine(runtime) {
       lockState: cs.lock || 'clean',
       inflight: inline.inflight.has(sid),
       pendingCompaction: false,
-      compactionCount: Math.max(Number(cs.used) || 0, Number(st.compactions) || 0),
-      maxCompactions: Number(cfg.maxCompactionsPerSession) || 4,
     });
     if (!gate.ok) return { ok: false, reason: gate.reason, checks: gate.checks };
     inline.inflight.add(sid);
@@ -597,8 +602,6 @@ export function createInlineEngine(runtime) {
             chars: keepWindow.chars,
           } : null,
         });
-        const after = readState(sid) || {};
-        const max = Number(cfg.maxCompactionsPerSession) || 4;
         return {
           ok: true,
           status: 'ok',
@@ -615,7 +618,6 @@ export function createInlineEngine(runtime) {
           capsuleBodyChars: compacted.capsuleBodyChars,
           capsuleSource: compacted.capsuleSource,
           capsuleOverBudget: compacted.capsuleOver,
-          remaining: Math.max(0, max - (Number(after.compactions) || 0)),
           mode,
           keepTurnsRequested: keepTurns,
           keepTurnsKept: windowOk ? keepWindow.keptTurns : 0,

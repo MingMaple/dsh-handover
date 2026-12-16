@@ -4,7 +4,7 @@
  * 3 类文本：
  *   1. 轮首压力画像一行；
  *   2. 到线提示（整理线与建议线同一句式，只改措辞）与强制线提示；
- *   3. 压缩后胶囊由 lib/capsule.mjs 渲染，本文件只提供换任与收益提示。
+ *   3. 压缩后胶囊由 lib/capsule.mjs 渲染，本文件只提供换任评估提示。
  */
 
 const NL = String.fromCharCode(10);
@@ -95,34 +95,22 @@ export function rubricText() {
 }
 
 /**
- * 换任提示：助手压缩次数刚达上限时注入。
- * 此时不再写断点句，改为预告下次到线执行换任流程。
+ * 换任评估提示：命中时注入，写清分数、触发理由与办理换任的入口。
+ * @param {{score?:number, threshold?:number, reasons?:string[]}} assessment
  */
-export function successionPromptText(count, max, cfg) {
-  const hardCap = Number(cfg && cfg.maxCompactionsHardCap) || 6;
-  return '压缩计数已达 ' + count + '/' + max + '，助手入口与到线提示不再请求压缩。'
-    + '强制线仍由插件兜底压缩至 ' + hardCap + ' 次。'
-    + '下次到线改为执行换任流程：先以 ho_handover(action="rotate", text=…) 一步完成，'
+export function rotationPromptText(assessment) {
+  const a = assessment || {};
+  const score = typeof a.score === 'number' && Number.isFinite(a.score) ? a.score : 0;
+  const threshold = typeof a.threshold === 'number' && Number.isFinite(a.threshold) ? a.threshold : 0;
+  const reasons = Array.isArray(a.reasons)
+    ? a.reasons.filter((r) => typeof r === 'string' && r.trim()).join('；')
+    : '';
+  const detail = reasons ? '：' + reasons + '。' : '。';
+  return '换任评估命中（' + score + '/' + threshold + '）' + detail
+    + '应在当前工作处设断点，尽快办理换任。'
+    + '以 ho_handover(action="rotate", text=…) 一步完成，'
     + '再请用户授权并调用 ho_sessions(action="succeed")'
     + '（授权方式：聊天框发送 /allow-reset，或在设置页点击「授权重置」）。';
-}
-
-/** 到线文本：压缩计数达助手上限后替换「请压缩」提示，要求先到断点再办换任。 */
-export function successionBlockText(count, max, cfg) {
-  const hardCap = Number(cfg && cfg.maxCompactionsHardCap) || 6;
-  return '上下文已达分档线，压缩计数 ' + count + '/' + max + '：助手入口与提示不再请求压缩，'
-    + '强制线仍兜底至 ' + hardCap + ' 次。'
-    + '换任前先把当前任务做到合适断点：以 ho_handover(action="rotate", text=…) 一步完成，'
-    + '再请用户授权并调用 ho_sessions(action="succeed")（授权方式同上）。';
-}
-
-/** 到线文本：压缩计数达硬上限后注入，此后不再压缩；命令式，措辞最重。 */
-export function successionCeilingText(count, hardCap) {
-  return '压缩计数已达硬上限 ' + count + '/' + hardCap + '，此后不再压缩，强制线也不再兜底。'
-    + '应立即在当前工作处设断点，尽快办理换任：'
-    + '以 ho_handover(action="rotate", text=…) 一步完成，'
-    + '再请用户授权并调用 ho_sessions(action="succeed")（授权方式同上）。'
-    + '继续推进只会让上下文继续上涨，且无法再压缩。';
 }
 
 /**
@@ -135,10 +123,4 @@ export function rotationNoticeText(holder) {
   const sid = h.sessionId ? '（' + h.sessionId + '）' : '';
   const since = h.since ? '，自 ' + h.since : '';
   return '全局已换任：' + name + sid + since + '。提示段里的全局 session id 作废，发消息按此 id。';
-}
-
-/** 收益偏低提示：连续 2 次低于下限时追加，要求立即换任。 */
-export function roiAdviceText(roi, floor, streak) {
-  return '连续 ' + streak + ' 次压缩缩减低于 ' + pct(floor) + '（最近 ' + pct(roi) + '）：'
-    + '应立即在当前工作处设断点并办理换任，不要依靠反复压缩维持上下文。';
 }

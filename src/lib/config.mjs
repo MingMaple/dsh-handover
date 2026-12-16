@@ -1,8 +1,6 @@
 /** dsh-handover 配置：全部可被 profile patch 的 config 覆盖。 */
 export const DEFAULTS = {
   workspaceRoot: '',            // 留空则从会话 cwd 推导：向上查找 _Control_Center 目录
-  maxCompactionsPerSession: 4,  // 助手压缩次数上限：达到后助手入口与到线提示关闭，强制线仍兜底
-  maxCompactionsHardCap: 6,     // 压缩硬上限：达到后连强制线也不再压缩，只能换任
   hostSummaryRatio: 0.80,       // 宿主压缩引擎默认阈值，只读观测，不参与判定
   // 压力遥测：3 档直接按当前窗口比例计算；窗口读不到（非有效正数/为空）时不判定。
   reservedOutput: 13000,        // 预留输出，只用于余量展示，不参与分档计算
@@ -16,7 +14,7 @@ export const DEFAULTS = {
   minKeepTokens: 8000,          // 保留尾部 token 下限
   fullCompact: true,            // 助手线全量压缩：true 压到当前步之前；false 退回保留尾部策略
   keepTurnsMaxChars: 4000,      // 压缩后保留最近若干轮原文的字数上限（0 关闭）
-  roiFloor: 0.30,               // 压缩收益下限：连续低于此值即建议换任
+  roiFloor: 0.30,               // 压缩收益下限：换任评估的第一项判据
   anchorMaxTokens: 1500,       // 锚点总长参考上限（超限只报告，不裁剪）
   capsuleMaxChars: 4600,       // 胶囊渲染后参考上限（超限只报告，不裁剪）
   constraintMax: 8,             // 会话约束条数上限

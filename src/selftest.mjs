@@ -12,17 +12,18 @@ import { projCacheDir, readPressure } from './lib/sessions.mjs';
 import { readJsonDir, readJsonFileLazy, isDir, isFile } from './lib/text.mjs';
 import { migrateIdentity } from './lib/identity.mjs';
 import { capText, HANDOVER_MAX_LINES, STATUS_MAX_LINES } from './lib/limit.mjs';
-import { judgeMacroReset, judgeHardCap, decidePhase, judgeTrigger, judgeTier } from './lib/triggers.mjs';
+import { judgeRotationScore, judgeHardCap, decidePhase, judgeTrigger, judgeTier } from './lib/triggers.mjs';
+import { assessRotation, rotationRequestOf } from './lib/rotation-eval.mjs';
 import { judgeRotation, sessionStartOf } from './lib/rotation.mjs';
 import { rotationNoticeText } from './lib/inject.mjs';
 import { sendPrompt } from './lib/prompt.mjs';
 import { usableWindow, bandsFor, judgeLevel, growthOf, pressureOf, roiOf, lowRoiStreakOf, settlePendingAfter } from './lib/pressure.mjs';
 import { selectCompactionRange, selectFullRange, compactInTurn, renderKeptTurns, turnsOf, INLINE_UNAVAILABLE, resolveService, compactionSourceOf } from './lib/engine.mjs';
 import { createInlineEngine } from './lib/inline-engine.mjs';
-import { compactionStateOf, visibleTextOf, toolResultMetaOf } from './lib/events.mjs';
+import { compactionStateOf, visibleTextOf, toolResultMetaOf, isRealUserMessage, collectSignals, repeatStats } from './lib/events.mjs';
 import { deriveSegments, segmentStats, segmentForSeq, gainRatio } from './lib/segments.mjs';
 import { extractSnapshot, renderSnapshot, maybeSemanticSnapshot, bypassCount, resetBypassCount, writeSnapshot, listSnapshots } from './lib/checkpoint.mjs';
-import { pressureLineText, tierPromptText, hardPromptText, successionPromptText, successionBlockText, successionCeilingText, roiAdviceText, rubricText } from './lib/inject.mjs';
+import { pressureLineText, tierPromptText, hardPromptText, rotationPromptText, rubricText } from './lib/inject.mjs';
 import { judgeAssistantCompact } from './lib/compact-gate.mjs';
 import { extractConstraints, probeConstraints } from './lib/constraints.mjs';
 import { mergeAnchor, readAnchor } from './lib/anchor.mjs';
@@ -88,22 +89,37 @@ eq('hard 强制', Q(121550).action, 'force');
 eq('hard 强制取强制线', Q(121550).line, 121550);
 eq('水位读不到不判定', Q(null).action, 'idle');
 
-const M = (o) => judgeMacroReset(o);
-eq('累计遮蔽两倍窗口命中', M({ cumulativeShadowedTokens: 200, windowTokens: 100 }).hit, true);
-eq('累计遮蔽不足不命中', M({ cumulativeShadowedTokens: 199, windowTokens: 100 }).hit, false);
-eq('窗口未知不判遮蔽', M({ cumulativeShadowedTokens: 999, windowTokens: 0 }).hit, false);
-eq('增量比 0.49 命中', M({ compactionGainRatio: 0.49 }).hit, true);
-eq('增量比 0.5 不命中', M({ compactionGainRatio: 0.5 }).hit, false);
-eq('增量比未知不命中', M({ compactionGainRatio: null }).hit, false);
-eq('同错两次命中', M({ repeatErrors: 2 }).hit, true);
-eq('同文件两次命中', M({ repeatFiles: 2 }).hit, true);
-eq('各一次不命中', M({ repeatErrors: 1, repeatFiles: 1 }).hit, false);
-eq('里程碑命中', M({ milestone: true }).hit, true);
-eq('用户要求命中', M({ userRequest: true }).hit, true);
-eq('四项皆无', M({}).hit, false);
-eq('整理线以上不静默', M({ repeatErrors: 2, used: 90000, bands: PB }).hit, true);
-eq('整理线以下只记录', M({ repeatErrors: 2, used: 1000, bands: PB }).hit, false);
-eq('低水位用户要求仍提示', M({ userRequest: true, used: 1000, bands: PB }).hit, true);
+const R = (o) => judgeRotationScore(o);
+eq('换任评估无判据不命中', R({}).hit, false);
+eq('换任评估累计遮蔽两倍窗口得分 1', R({ cumulativeShadowedTokens: 200, windowTokens: 100 }).score, 1);
+eq('换任评估累计遮蔽两倍单独不命中', R({ cumulativeShadowedTokens: 200, windowTokens: 100 }).hit, false);
+eq('换任评估累计遮蔽四倍窗口得分 2', R({ cumulativeShadowedTokens: 400, windowTokens: 100 }).score, 2);
+eq('换任评估窗口未知不判遮蔽', R({ cumulativeShadowedTokens: 999, windowTokens: 0 }).score, 0);
+eq('换任评估单次低收益得分 1', R({ roi: 0.2, roiFloor: 0.30 }).score, 1);
+eq('换任评估单次低收益不命中', R({ roi: 0.2, roiFloor: 0.30 }).hit, false);
+eq('换任评估连续两次低收益命中', R({ roi: 0.2, roiHistory: [0.5, 0.2, 0.2], lowRoiStreak: 2, roiFloor: 0.30 }).hit, true);
+eq('换任评估严重低收益得分 2', R({ roi: 0.1, roiFloor: 0.30 }).score, 2);
+eq('换任评估严重低收益加两倍遮蔽命中', R({ roi: 0.1, roiFloor: 0.30, cumulativeShadowedTokens: 200, windowTokens: 100 }).hit, true);
+eq('换任评估低收益加四倍遮蔽命中', R({ roi: 0.2, roiFloor: 0.30, cumulativeShadowedTokens: 400, windowTokens: 100 }).hit, true);
+eq('换任评估节奏不足三次不计', R({ shadowedHistory: [100000, 40000] }).score, 0);
+eq('换任评估节奏一次走低得分 1', R({ shadowedHistory: [100000, 100000, 40000] }).score, 1);
+eq('换任评估节奏快速走低得分 2', R({ shadowedHistory: [100000, 50000, 10000] }).score, 2);
+eq('换任评估同错两次不计', R({ repeatErrors: 2 }).score, 0);
+eq('换任评估同错三次得分 1', R({ repeatErrors: 3 }).score, 1);
+eq('换任评估同文件三次不计', R({ repeatFiles: 3 }).score, 0);
+eq('换任评估同文件五次得分 1', R({ repeatFiles: 5 }).score, 1);
+eq('换任评估同工具同参三次不计', R({ repeatCalls: 3 }).score, 0);
+eq('换任评估同工具同参五次得分 1', R({ repeatCalls: 5 }).score, 1);
+eq('换任评估两类重复得分 2', R({ repeatErrors: 3, repeatCalls: 5 }).score, 2);
+eq('换任评估里程碑得分 2', R({ milestone: true }).score, 2);
+eq('换任评估里程碑单独不命中', R({ milestone: true }).hit, false);
+eq('换任评估用户要求命中', R({ userRequest: true }).hit, true);
+eq('换任评估整理线以下只记录', R({ roi: 0.2, roiHistory: [0.2, 0.2], lowRoiStreak: 2, roiFloor: 0.30, used: 1000, bands: PB }).hit, false);
+eq('换任评估整理线以下被免打扰', R({ roi: 0.2, roiHistory: [0.2, 0.2], lowRoiStreak: 2, roiFloor: 0.30, used: 1000, bands: PB }).muted, true);
+eq('换任评估低水位用户要求仍提示', R({ userRequest: true, used: 1000, bands: PB }).hit, true);
+eq('换任评估低水位里程碑加另一项仍提示', R({ milestone: true, cumulativeShadowedTokens: 200, windowTokens: 100, used: 1000, bands: PB }).hit, true);
+  check('换任评估理由写清判据', R({ roi: 0.2, roiHistory: [0.2, 0.2], lowRoiStreak: 2, roiFloor: 0.30, repeatErrors: 3 }).reasons.some((r) => /压缩收益连续 2 次/.test(r))
+  && R({ repeatErrors: 3, repeatCalls: 5 }).reasons.some((r) => /同工具同参数/.test(r)));
 
 eq('硬顶 hard-1 未命中', judgeHardCap({ used: 121549, bands: PB }).hit, false);
 eq('硬顶 hard 命中', judgeHardCap({ used: 121550, bands: PB }).hit, true);
@@ -279,14 +295,15 @@ check('压缩调用只出现在 force 与助手入口', (autoBlock.match(/compac
 check('提示分支先返回不压缩', autoBlock.indexOf("action.action === 'notifySoft' || action.action === 'notifyAdvise'") !== -1
   && autoBlock.indexOf('return out;') !== -1);
 check('例行压缩不排轮后队列', autoBlock.indexOf('env.schedule(') === -1 && autoBlock.indexOf('triggeredBy') === -1);
-check('计数两级：助手上限与硬上限', autoBlock.indexOf('maxCompactionsHardCap') !== -1
-  && autoBlock.indexOf('successionBlockText(') !== -1
-  && autoBlock.indexOf('successionCeilingText(') !== -1
-  && autoBlock.indexOf("noteTriggerSkip(sid, 'compaction-limit'") !== -1);
-check('硬线在两级之间仍强制压缩', autoBlock.indexOf('usedCompactions >= maxCompactions') !== -1
+check('次数上限判定已移除', autoBlock.indexOf('maxCompactions') === -1
+  && autoBlock.indexOf('successionBlockText(') === -1
+  && autoBlock.indexOf('successionCeilingText(') === -1
+  && autoBlock.indexOf("'compaction-limit'") === -1);
+check('强制线不因次数停压', autoBlock.indexOf('usedCompactions') === -1
   && autoBlock.indexOf('forceCompact(agent, sid, signal)') !== -1);
-check('助手入口传入换任计数', autoBlock.indexOf('compactionCount: Math.max(') !== -1
-  && autoBlock.indexOf('maxCompactions: Number(cfg.maxCompactionsPerSession)') !== -1);
+check('换任评估接入步骤边界', autoBlock.indexOf('assessRotation(') !== -1
+  && autoBlock.indexOf('rotationPromptText(') !== -1);
+check('助手入口不再按计数拒绝', autoBlock.indexOf('compactionCount') === -1 && autoBlock.indexOf('maxCompactions') === -1);
 check('助手入口要求锚点可写', autoBlock.indexOf('anchorPath,') !== -1 && autoBlock.indexOf('anchorWritable,') !== -1);
 check('例行压缩不生成回填文本', autoBlock.indexOf('buildBackfillText') === -1 && autoBlock.indexOf('composeResumeMessage') === -1);
 check('轮首压力行每轮注入', autoBlock.indexOf('pressureLineText(profile)') !== -1 && autoBlock.indexOf('atTurnStart') !== -1);
@@ -300,8 +317,9 @@ check('轮内步骤才判定与强制压缩', stepJudgeBlock.indexOf('judgeTrigg
 check('注入不改 system 头', autoBlock.indexOf('systemPrompt.section') === -1 && autoBlock.indexOf("append('system/message'") === -1);
 check('压缩前先写锚点', autoBlock.indexOf('writeAnchorFor(sid, agent.session') !== -1
   && autoBlock.indexOf('writeAnchorFor(sid, agent.session') < autoBlock.indexOf('compactInTurn('));
-check('连续低收益追加换任建议', (autoBlock + pressureSrc).indexOf('lowRoiStreakOf') !== -1
-  && autoBlock.indexOf("kind: 'succession-advice'") !== -1);
+check('旧低收益独立建议已并入换任评估', (autoBlock + pressureSrc).indexOf('lowRoiStreakOf') !== -1
+  && autoBlock.indexOf("kind: 'succession-advice'") === -1
+  && autoBlock.indexOf('assessRotation(') !== -1);
 check('换任留痕记录 rotate', indexSrc.indexOf("kind === 'rotate'") !== -1 && indexSrc.indexOf('flow.rotatedAt') !== -1);
 check('换任硬闸改用 rotate 判据', indexSrc.indexOf('judgeRotateGate(') !== -1 && indexSrc.indexOf('四步顺序') === -1);
 
@@ -602,8 +620,8 @@ eq('旧配置项 triggerRatio 已移除', dflt.triggerRatio, undefined);
 eq('旧配置项 bufferRatio 已移除', dflt.bufferRatio, undefined);
 eq('旧配置项 hardRatio 已移除', dflt.hardRatio, undefined);
 eq('旧配置项 reuseRatio 已移除', dflt.reuseRatio, undefined);
-eq('默认助手压缩上限 4 次', dflt.maxCompactionsPerSession, 4);
-eq('默认压缩硬上限 6 次', dflt.maxCompactionsHardCap, 6);
+eq('旧配置项 maxCompactionsPerSession 已移除', dflt.maxCompactionsPerSession, undefined);
+eq('旧配置项 maxCompactionsHardCap 已移除', dflt.maxCompactionsHardCap, undefined);
 eq('默认遮蔽比 0.55', dflt.shadowTarget, 0.55);
 eq('默认保留消息数 20', dflt.keepMinMessages, 20);
 eq('默认保留 token 下限 8000', dflt.minKeepTokens, 8000);
@@ -637,17 +655,11 @@ eq('强制线文案含实际用量', hardPromptText(prof), '上下文 92K/200K�
   const breakpointRotate = /换任前先把当前任务做到合适断点/;
   check('整理线文案含断点句', breakpointCompress.test(tierPromptText('soft', prof)));
   check('建议线文案含断点句', breakpointCompress.test(tierPromptText('advise', prof)));
-  check('次数已满且到线文案含断点句', breakpointRotate.test(successionBlockText(4, 4, dflt)), successionBlockText(4, 4, dflt));
-  check('次数已满且到线接换任流程', breakpointRotate.test(successionBlockText(4, 4, dflt)) && /ho_handover\(action="rotate"/.test(successionBlockText(4, 4, dflt)), successionBlockText(4, 4, dflt));
   check('强制线文案不写断点句', !/合适断点/.test(hardPromptText(prof)), hardPromptText(prof));
-  check('硬顶文案改用命令式', /应立即在当前工作处设断点/.test(successionCeilingText(6, 6)), successionCeilingText(6, 6));
-  check('低收益文案改用命令式', /应立即在当前工作处设断点/.test(roiAdviceText(0.05, 0.12, 2)) && /办理换任/.test(roiAdviceText(0.05, 0.12, 2)), roiAdviceText(0.05, 0.12, 2));
-}
-// 刚压满次数：不写断点句，改为预告下次到线执行换任流程。
-{
-  const t = successionPromptText(4, 4, dflt);
-  check('刚压满不写断点句', !/压缩前把当前任务做到合适断点/.test(t), t);
-  check('刚压满预告换任流程', /下次到线改为执行换任流程/.test(t), t);
+  const warn = rotationPromptText({ score: 4, threshold: 3, reasons: ['累计遮蔽 2.0 倍窗口'] });
+  check('换任评估文案含分数与理由', /换任评估命中（4\/3）/.test(warn) && /累计遮蔽/.test(warn), warn);
+  check('换任评估文案接换任流程', /ho_handover\(action="rotate"/.test(warn) && /ho_sessions\(action="succeed"\)/.test(warn) && /allow-reset/.test(warn), warn);
+  check('换任评估文案要求先设断点', /在当前工作处设断点/.test(warn), warn);
 }
 // 设置页话术示例按书面语写：正文与示例行都不出现口语语气词。
 // `[@example]` 的口语豁免见 style-gate 头注释；示例改书面语后该豁免暂无使用者，保留机制不动。
@@ -740,26 +752,17 @@ check('rubric 含 fire 四条', /子任务完成/.test(rubricText()) && /即将�
   && /噪声不少于 30%/.test(rubricText()) && /余量低于预计下一阶段增量/.test(rubricText()));
 check('rubric 含 suppress 四条', /多步推导未落盘/.test(rubricText()) && /未解决的错误/.test(rubricText())
   && /上一条工具结果尚未消费/.test(rubricText()) && /距上次压缩不足 3 轮/.test(rubricText()));
-check('换任提示给 rotate 与授权入口', /action="rotate"/.test(successionPromptText(4, 4, dflt))
-  && /allow-reset/.test(successionPromptText(4, 4, dflt)) && /succeed/.test(successionPromptText(4, 4, dflt)));
-check('换任提示说明硬线兜底至 6 次', /6 次/.test(successionPromptText(4, 4, dflt)), successionPromptText(4, 4, dflt));
-check('硬上限文案不再压缩', /不再压缩/.test(successionCeilingText(6, 6)) && /6\/6/.test(successionCeilingText(6, 6)), successionCeilingText(6, 6));
+check('旧次数换任提示文案已移除', !/换任前先把当前任务做到合适断点/.test(rotationPromptText({ score: 4, threshold: 3, reasons: [] })));
 
-/* ---------------- 助手压缩前置校验（含换任计数） ---------------- */
+/* ---------------- 助手压缩前置校验（不设次数门槛） ---------------- */
 
 const G = (o) => judgeAssistantCompact(Object.assign({
   sid: 'session-g', role: 'project', anchorPath: 'E:/x/anchor.md', anchorWritable: true,
   lockState: 'clean', inflight: false,
-  pendingCompaction: false, pendingToolCalls: 1, compactionCount: 0, maxCompactions: 4,
+  pendingCompaction: false, pendingToolCalls: 1,
 }, o || {}));
 eq('全部条件齐备可压缩', G().ok, true);
-eq('计数未达上限可压缩', G({ compactionCount: 3 }).ok, true);
-eq('计数达上限拒绝压缩', G({ compactionCount: 4 }).ok, false);
-eq('计数超上限拒绝压缩', G({ compactionCount: 6 }).ok, false);
-check('计数达上限给换任处置', /不再压缩/.test(G({ compactionCount: 4 }).reason)
-  && /action="rotate"/.test(G({ compactionCount: 4 }).reason) && /allow-reset/.test(G({ compactionCount: 4 }).reason),
-G({ compactionCount: 4 }).reason);
-eq('计数未知不拦', G({ compactionCount: undefined }).ok, true);
+eq('压缩次数不再拦助手入口', G({ compactionCount: 6, maxCompactions: 4 }).ok, true);
 eq('未注入提示不再是条件', G({ lastTierPromptAt: 0 }).ok, true);
 eq('交接更新时间不再是条件', G({ handoverMtimeMs: 0, handoverPath: '' }).ok, true);
 eq('无锚点路径拒绝', G({ anchorPath: '' }).ok, false);
@@ -771,7 +774,8 @@ eq('进行中压缩拒绝', G({ inflight: true }).ok, false);
 eq('助手闸门不校验未闭合工具调用', G({ pendingToolCalls: 2 }).ok, true);
 eq('普通会话拒绝', G({ role: 'plain' }).ok, false);
 check('闸门不再含旧两项', G().checks.every((c) => c.name !== '提示注入' && c.name !== '交接更新时间'), JSON.stringify(G().checks));
-check('闸门含锚点与计数', G().checks.some((c) => c.name === '锚点可写') && G().checks.some((c) => c.name === '压缩计数'));
+check('闸门含锚点且不含压缩计数', G().checks.some((c) => c.name === '锚点可写')
+  && G().checks.every((c) => c.name !== '压缩计数'), JSON.stringify(G().checks));
 
 /* ---------------- 约束抽取与探针 ---------------- */
 
@@ -824,7 +828,7 @@ check('胶囊不超过 4600 字', capsule.length <= 4600, String(capsule.length)
 for (const head of ['[压缩完成·机制兜底]', '目标：', '约束（逐条原文）：', '近期关键字摘录：']) {
   check('机制胶囊含段 ' + head, capsule.indexOf(head) !== -1);
 }
-check('胶囊含前后 token 与次序', /压缩前 100K，压缩后 45K/.test(capsule) && /第 2\/4 次/.test(capsule), capsule);
+check('胶囊含前后 token 与次序', /压缩前 100K，压缩后 45K/.test(capsule) && /第 2 次/.test(capsule), capsule);
 // D-171：压缩后读数未知时不填数，写明待下一轮校准。
 const pendingCapsule = renderCapsule({
   anchor: capsuleAnchor,
@@ -856,7 +860,7 @@ const assistantCapsule = renderCapsule({
 });
 check('助手胶囊抬头', assistantCapsule.indexOf('[压缩完成·助手胶囊]') === 0, assistantCapsule);
 check('助手胶囊保留正文原样', assistantCapsule.indexOf(assistantBody) !== -1, assistantCapsule);
-check('助手胶囊含压缩信息', /压缩前 100K，压缩后 45K/.test(assistantCapsule) && /第 2\/4 次/.test(assistantCapsule));
+check('助手胶囊含压缩信息', /压缩前 100K，压缩后 45K/.test(assistantCapsule) && /第 2 次/.test(assistantCapsule));
 check('助手胶囊含召回提示', assistantCapsule.indexOf('ho_status(view="recall", query="…")') !== -1, assistantCapsule);
 check('助手胶囊不含机制约束段', assistantCapsule.indexOf('约束（逐条原文）：') === -1, assistantCapsule);
 check('助手胶囊不做探针标记', assistantCapsule.indexOf('（以本行原文为准）') === -1);
@@ -953,6 +957,78 @@ const RECORDS = [
   user(20, '继续补回滚。'),
   summary(30, '## Current Work\n- 回滚分支已完成。', 'c30'),
 ];
+
+/* ---------------- 换任评估的数据采集 ---------------- */
+
+{
+  const hostReminder = ev(101, 'user/message', {
+    content: [{ type: 'text', text: '请换任' }],
+    source: { kind: 'runtime-context' },
+  });
+  const realAsk = ev(102, 'user/message', {
+    content: [{ type: 'text', text: '现在换任' }],
+    source: { kind: 'user' },
+  });
+  const questionAsk = ev(103, 'user/message', {
+    content: [{ type: 'text', text: '要不要换任？' }],
+    source: { kind: 'user' },
+  });
+  const discussionAsk = ev(104, 'user/message', {
+    content: [{ type: 'text', text: '把宏观的那四条判据都保留，然后以后的换任按照这些软机制来做综合触发。' }],
+    source: { kind: 'user' },
+  });
+  eq('宿主提醒不进用户消息', collectSignals([hostReminder]).userMessages.length, 0);
+  eq('宿主提醒不算用户换任要求', rotationRequestOf(collectSignals([hostReminder]).userMessages), false);
+  eq('用户明确要求换任可识别', rotationRequestOf(collectSignals([realAsk]).userMessages), true);
+  eq('讨论换任的问句不算要求', rotationRequestOf(collectSignals([questionAsk]).userMessages), false);
+  eq('长段讨论换任不算要求', rotationRequestOf(collectSignals([discussionAsk]).userMessages), false);
+  const call = (seq, name, args) => ev(seq, 'assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'tool-call', id: 'call-' + seq, name, arguments: JSON.stringify(args) }] },
+  });
+  const rep = repeatStats(collectSignals([
+    call(1, 'read', { path: 'a.txt' }),
+    call(2, 'read', { path: 'a.txt' }),
+    call(3, 'read', { path: 'a.txt' }),
+  ]));
+  eq('同工具同参数重复计数', rep.repeatCalls, 3);
+  const longErr = 'Error: grep search failed: ' + 'x'.repeat(140) + 'pathA.kt';
+  eq('长错误按完整文本区分不同文件', repeatStats({
+    failures: [{ text: longErr }, { text: longErr.replace('pathA.kt', 'pathB.kt') }],
+  }).repeatErrors, 1);
+  eq('相同错误三次计 3 次', repeatStats({
+    failures: [{ text: 'same error' }, { text: 'same error' }, { text: 'same error' }],
+  }).repeatErrors, 3);
+  const longBase = 'A'.repeat(500);
+  eq('长错误后段不同不算同错', repeatStats(collectSignals([
+    toolResult(1, 'c1', longBase + 'tail-one', true),
+    toolResult(2, 'c2', longBase + 'tail-two', true),
+  ])).repeatErrors, 1);
+  eq('同一步骤并行读同一文件只计一次', repeatStats({
+    fileReads: [
+      { path: 'A.kt', seq: 1 }, { path: 'A.kt', seq: 1 }, { path: 'A.kt', seq: 1 },
+    ],
+  }).repeatFiles, 1);
+  eq('跨三个步骤读同一文件计 3 次', repeatStats({
+    fileReads: [{ path: 'A.kt', seq: 1 }, { path: 'A.kt', seq: 2 }, { path: 'A.kt', seq: 3 }],
+  }).repeatFiles, 3);
+  eq('同一步骤重复同工具同参只计一次', repeatStats({
+    toolCalls: new Map([
+      ['a', { name: 'read', arguments: { p: 1 }, seq: 1 }],
+      ['b', { name: 'read', arguments: { p: 1 }, seq: 1 }],
+    ]),
+  }).repeatCalls, 1);
+  const assessed = assessRotation([realAsk], {
+    state: { shadowedTotal: 400000 },
+    windowTokens: 200000,
+    used: 1000,
+    bands: PB,
+    cfg: { roiFloor: 0.30 },
+  });
+  eq('用户要求换任经评估命中', assessed.hit, true);
+  check('评估接入真实遮蔽累计与加分理由', assessed.score >= 4 && assessed.reasons.some((r) => /累计遮蔽/.test(r))
+    && assessed.reasons.some((r) => /用户明确要求换任/.test(r)), JSON.stringify(assessed));
+  eq('真实用户消息判定', isRealUserMessage(realAsk) && !isRealUserMessage(hostReminder), true);
+}
 
 /* ---------------- 段索引 ---------------- */
 
@@ -2272,7 +2348,7 @@ check('留痕 5 分钟后重新写', noteSkip('sid-a', 'no-role', 0.2) === true 
 for (const reason of ['no-sid', 'subagent', 'no-role', 'plain', 'inline-inflight', 'no-pressure', 'not-triggered', 'open-tool-calls']) {
   check('自触发留痕 reason=' + reason, autoBlock.indexOf("noteTriggerSkip(sid, '" + reason + "'") !== -1);
 }
-check('硬上限留痕一次', autoBlock.indexOf("noteTriggerSkip(sid, 'compaction-limit'") !== -1);
+check('压缩次数上限留痕已移除', autoBlock.indexOf("noteTriggerSkip(sid, 'compaction-limit'") === -1);
 const skipSrc = fs.readFileSync(new URL('./lib/skip-log.mjs', import.meta.url), 'utf8');
 check('自触发留痕带 sid/ratio', skipSrc.indexOf("'自触发跳过 sid='") !== -1 && skipSrc.indexOf("' ratio='") !== -1);
 check('自触发留痕按 sid+reason 去重', skipSrc.indexOf('ttlMs') !== -1 && skipSrc.indexOf('300000') !== -1);
@@ -2284,7 +2360,7 @@ const compactToolSrc = fs.readFileSync(new URL('./tools/compact.mjs', import.met
 check('助手压缩入口走统一闸门', compactToolSrc.indexOf('env.assistantCompact') !== -1);
 const gateSrc = fs.readFileSync(new URL('./lib/compact-gate.mjs', import.meta.url), 'utf8');
 check('助手压缩闸门已删旧两项', gateSrc.indexOf('提示注入') === -1 && gateSrc.indexOf('交接更新时间') === -1);
-check('助手压缩闸门含锚点、计数与工具闭合', gateSrc.indexOf('锚点可写') !== -1 && gateSrc.indexOf('压缩计数') !== -1
+check('助手压缩闸门含锚点与工具闭合', gateSrc.indexOf('锚点可写') !== -1 && gateSrc.indexOf('压缩计数') === -1
   && gateSrc.indexOf('未闭合工具调用') !== -1);
 const moverSrc = fs.readFileSync(new URL('./lib/mover.mjs', import.meta.url), 'utf8');
 check('批处理启动器先切 UTF-8 代码页', moverSrc.indexOf("'chcp 65001 >nul'") !== -1);
@@ -2508,8 +2584,8 @@ check('D-137 换任登记原子写', /writeFileAtomic/.test(successionSrc));
 }
 {
   const src = fs.readFileSync(new URL('./lib/compact-gate.mjs', import.meta.url), 'utf8');
-  check('D-138 失败文案指向换任入口',
-    src.indexOf('授权压缩') === -1 && /ho_handover\(action="rotate"/.test(src));
+  check('D-138 闸门不再按次数指向换任入口',
+    src.indexOf('授权压缩') === -1 && src.indexOf('压缩计数') === -1 && src.indexOf('maxCompactions') === -1);
 }
 check('D-140 写前快照分支已删',
   /不再另做写前快照/.test(fs.readFileSync(new URL('./lib/handover-io.mjs', import.meta.url), 'utf8')));

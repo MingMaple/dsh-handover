@@ -137,6 +137,21 @@ export function toolResultMetaOf(event) {
   };
 }
 
+/**
+ * 是否为真实用户输入。宿主注入的上下文（runtime-context、skill-catalog、agent-instructions 等）
+ * 也是 user/message，但不算用户发言，也不作为里程碑或换任要求的来源。缺 source 的旧日志按真实用户处理。
+ * @param {object} event
+ * @returns {boolean}
+ */
+export function isRealUserMessage(event) {
+  if (!event || event.type !== 'user/message') return false;
+  const d = event.data && typeof event.data === 'object' ? event.data : {};
+  const src = d.source || (d.message && d.message.source);
+  if (!src) return true;
+  if (typeof src === 'string') return src === 'user';
+  return typeof src.kind !== 'string' || !src.kind || src.kind === 'user';
+}
+
 /** 把 tool-call 的 id 映射到工具名与参数（跨事件，需先扫一遍）。 */
 export function toolCallMap(records) {
   const map = new Map();
@@ -184,16 +199,19 @@ export function collectSignals(records, opts) {
   for (const e of list) {
     if (!e || typeof e.type !== 'string') continue;
     if (e.type === 'user/message') {
+      if (!isRealUserMessage(e)) continue;
       const text = visibleTextOf(e);
       if (text) userMessages.push({ seq: e.seq, time: e.time, text });
-      if (/里程碑|阶段性完成|收尾|交付/.test(text)) milestones.push({ seq: e.seq, time: e.time, text: text.slice(0, 200) });
+      if (/里程碑|阶段性完成|阶段完成|收尾阶段|交付完成/.test(text)) milestones.push({ seq: e.seq, time: e.time, text: text.slice(0, 200) });
     } else if (e.type === 'tool/result') {
       const meta = toolResultMetaOf(e);
       if (meta.isError) {
         const call = calls.get(meta.callId);
+        const raw = visibleTextOf(e);
         failures.push({
           seq: e.seq, time: e.time, tool: call ? call.name : '', callId: meta.callId,
-          text: visibleTextOf(e).slice(0, 400),
+          text: raw.slice(0, 400),
+          keyText: raw.length > 800 ? raw.slice(0, 400) + '|' + raw.slice(-400) : raw,
         });
       }
     } else if (e.type === 'workspace/changes') {
@@ -225,19 +243,38 @@ export function repeatStats(signals) {
   const s = signals || {};
   const errCount = new Map();
   for (const f of (s.failures || [])) {
-    const key = String(f.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    // 不截前缀：长路径错误的后半段才是区分点，截短会把不同文件的失败合成同一错误。
+    const key = String(f.keyText || f.text || '').replace(/\s+/g, ' ').trim();
     if (!key) continue;
     errCount.set(key, (errCount.get(key) || 0) + 1);
   }
-  const fileCount = new Map();
-  for (const f of (s.fileReads || [])) {
+  // 同一助手步骤里并行读同一文件的多段只计一次；按步骤去重后才像「反复重读」。
+  const fileSteps = new Map();
+  const reads = Array.isArray(s.fileReads) ? s.fileReads : [];
+  for (let i = 0; i < reads.length; i += 1) {
+    const f = reads[i];
     // 同一文件的等价键按平台折算大小写：Windows/macOS 折叠，Linux 区分。
     const key = pathKey(f.path);
     if (!key) continue;
-    fileCount.set(key, (fileCount.get(key) || 0) + 1);
+    if (!fileSteps.has(key)) fileSteps.set(key, new Set());
+    fileSteps.get(key).add(typeof f.seq === 'number' ? f.seq : ('row-' + i));
   }
+  const fileCount = new Map();
+  for (const [key, set] of fileSteps) fileCount.set(key, set.size);
+  const callSteps = new Map();
+  const calls = s.toolCalls instanceof Map ? s.toolCalls : new Map();
+  let ci = 0;
+  for (const c of calls.values()) {
+    if (!c) continue;
+    const key = String(c.name || '') + ' ' + JSON.stringify(c.arguments || {});
+    if (!callSteps.has(key)) callSteps.set(key, new Set());
+    callSteps.get(key).add(typeof c.seq === 'number' ? c.seq : ('row-' + ci));
+    ci += 1;
+  }
+  const callCount = new Map();
+  for (const [key, set] of callSteps) callCount.set(key, set.size);
   const maxOf = (m) => (m.size ? Math.max.apply(null, Array.from(m.values())) : 0);
-  return { repeatErrors: maxOf(errCount), repeatFiles: maxOf(fileCount) };
+  return { repeatErrors: maxOf(errCount), repeatFiles: maxOf(fileCount), repeatCalls: maxOf(callCount) };
 }
 
 /**

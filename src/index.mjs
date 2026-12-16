@@ -357,7 +357,6 @@ export function apply(ctx, config) {
     const sid = env.selfId(exec);
     return sid ? storeInfoOf(sid) : null;
   };
-  env.compactionLimit = () => Number(cfg.maxCompactionsPerSession) || 4;
   env.inlineRunning = (sid) => inline.inflight.has(String(sid || ''));
 
   // ---------------- 用户全局前置提示词与生命周期接线（实现见 lib/lifecycle.mjs）

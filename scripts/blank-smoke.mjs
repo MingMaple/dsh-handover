@@ -530,15 +530,15 @@ if (profTool) {
 const tcfg = resolveConfig({});
 ok(tcfg.directPeer === 'on', '会话之间直接对话应默认允许', String(tcfg.directPeer));
 
-// 判据按 token 分档：整理线与建议线只提示，强制线兜底；宏观重置只作追加理由。
+// 判据按 token 分档：整理线与建议线只提示，强制线兜底；换任评估命中作追加理由。
 {
   const { decidePhase: decide } = await import(pathToFileURL(path.join(dist, 'lib', 'triggers.mjs')).href);
   const d1 = decide({ used: 142000, win: 200000, cfg: tcfg, lockState: 'clean' });
   ok(d1.action === 'force' && /强制线/.test(d1.reason), '强制线强制压缩', JSON.stringify(d1));
   const d2 = decide({ used: 100000, win: 200000, cfg: tcfg, lockState: 'clean' });
   ok(d2.action === 'notify' && /建议线/.test(d2.reason), '建议线只提示', JSON.stringify(d2));
-  const d3 = decide({ used: 40000, win: 200000, cfg: tcfg, lockState: 'clean', macro: { hit: true, reasons: ['里程碑'] } });
-  ok(d3.action === 'continue' && /追加提示理由/.test(d3.reason), '宏观重置只作追加理由', JSON.stringify(d3));
+  const d3 = decide({ used: 40000, win: 200000, cfg: tcfg, lockState: 'clean', rotation: { hit: true, reasons: ['里程碑'] } });
+  ok(d3.action === 'continue' && /换任评估命中/.test(d3.reason), '换任评估命中作追加理由', JSON.stringify(d3));
   const d4 = decide({ used: 40000, win: 200000, cfg: tcfg, lockState: 'clean' });
   ok(d4.action === 'continue', '未命中判据时不压缩', JSON.stringify(d4));
 }
@@ -671,7 +671,8 @@ ok(globText.indexOf('前置提示词') === -1, '插件角色段不得再携带�
   const absent = ['反模式', '自检'];
   const still = absent.filter((k) => g.indexOf(k) !== -1);
   ok(still.length === 0, '插件角色段不得携带非会话约束', still.join(','));
-  ok(cnt('换任') <= 4, '「换任」在全局段出现不应超过四处', String(cnt('换任')));
+  // 新增换任评估的名称占一处，其余四处为原有用途。
+  ok(cnt('换任') <= 5, '「换任」在全局段出现不应超过 5 处', String(cnt('换任')));
 }
 ok(gCalls.injected === 0, '全局不再重复注入工作流（提示段里已有）', String(gCalls.injected));
 // 分层护栏——常驻段只留判定，工作流细节必须留在手册里
@@ -1350,4 +1351,3 @@ if (fails.length) {
   process.exit(1);
 }
 console.log('SMOKE OK（空白环境冒烟全过）');
-
